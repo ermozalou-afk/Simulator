@@ -371,6 +371,21 @@ function fireTraining(kind: 'round' | 'rocket') {
   else nextRocket = elapsed + 1.6;
 }
 
+const treeProbeStart = new Vector3();
+const treeProbeEnd = new Vector3();
+const aircraftProbes = [[0, 0], [0, -.45], [0, .4], [-.46, 0], [.46, 0]] as const;
+
+function aircraftHitTree(aircraft: Aircraft) {
+  for (const [span, length] of aircraftProbes) {
+    const x = span * aircraft.spec.span;
+    const z = length * aircraft.spec.length;
+    treeProbeStart.set(x, 0, z).applyQuaternion(aircraft.previousRotation).add(aircraft.previousPosition);
+    treeProbeEnd.set(x, 0, z).applyQuaternion(aircraft.rotation).add(aircraft.position);
+    if (world.hitsTree(treeProbeStart, treeProbeEnd, .8)) return true;
+  }
+  return false;
+}
+
 function fixedUpdate(dt: number) {
   elapsed += dt;
   const hitsBefore = training.hits;
@@ -386,6 +401,11 @@ function fixedUpdate(dt: number) {
       throttle: axis(['ShiftLeft', 'ShiftRight'], ['ControlLeft', 'ControlRight']),
       brake: down(' '),
     }, surface);
+    const hitTree = !aircraft.crashed && aircraftHitTree(aircraft);
+    if (hitTree) {
+      aircraft.position.copy(aircraft.previousPosition);
+      aircraft.crash();
+    }
     if (!aircraft.grounded && progress === 'boarded') progress = 'airborne';
     if (aircraft.grounded && progress === 'airborne' && !aircraft.crashed) {
       progress = 'landed';
@@ -394,7 +414,7 @@ function fixedUpdate(dt: number) {
     if (aircraft.loadFactor > 5) person.hurt((aircraft.loadFactor - 5) * dt * 0.022, 'torso');
     if (aircraft.pilotExposure > 0) person.hurt(aircraft.pilotExposure * dt, 'head');
     if (aircraft.crashed || person.health <= 0) {
-      hud.showCrash(aircraft.crashed ? 'The aircraft exceeded its limits.' : 'The pilot could no longer continue.');
+      hud.showCrash(hitTree ? 'The aircraft struck a tree.' : aircraft.crashed ? 'The aircraft exceeded its limits.' : 'The pilot could no longer continue.');
     }
   } else if (seat) {
     seat.vehicle.step(dt, {

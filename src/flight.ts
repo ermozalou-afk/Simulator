@@ -373,7 +373,7 @@ export class Aircraft {
     if (this.parts.airframe < 0.08) this.crash();
   }
 
-  private crash() {
+  crash() {
     this.crashed = true;
     this.grounded = true;
     this.stalled = false;

@@ -121,6 +121,17 @@ function surfaceColor(x: number, z: number, height: number, color: Color) {
 
 type Collider = { x: number; z: number; halfX: number; halfZ: number }
 type Tree = { x: number; y: number; z: number; size: number; type: 'pine' | 'broadleaf' | 'jungle' | 'snow' }
+// Scale a segment into the unit sphere so fast movement also detects a crossing.
+function crossesEllipsoid(from: Vector3, to: Vector3, radius: number,
+  x: number, y: number, z: number, width: number, height: number, depth: number) {
+  const scaleX = 1 / (width + radius), scaleY = 1 / (height + radius), scaleZ = 1 / (depth + radius)
+  const ax = (from.x - x) * scaleX, ay = (from.y - y) * scaleY, az = (from.z - z) * scaleZ
+  const dx = (to.x - from.x) * scaleX, dy = (to.y - from.y) * scaleY, dz = (to.z - from.z) * scaleZ
+  const lengthSquared = dx * dx + dy * dy + dz * dz
+  const t = lengthSquared ? Math.max(0, Math.min(1, -(ax * dx + ay * dy + az * dz) / lengthSquared)) : 0
+  return (ax + t * dx) ** 2 + (ay + t * dy) ** 2 + (az + t * dz) ** 2 <= 1
+}
+
 type TerrainChunk = { surface: Mesh; near: boolean; vegetation?: Group; trees: Tree[] }
 type Tile = { key: string; x: number; z: number; near: boolean; distance: number }
 
@@ -443,8 +454,33 @@ export class World {
         const chunk = this.chunks.get(`${tx + dx}/${tz + dz}`)
         if (!chunk) continue
         for (const tree of chunk.trees) {
-          const reach = radius + tree.size * .045
+          const reach = radius + tree.size * .053
           if ((tree.x - x) ** 2 + (tree.z - z) ** 2 < reach * reach) return true
+        }
+      }
+    }
+    return false
+  }
+
+  hitsTree(from: Vector3, to: Vector3, radius: number) {
+    // Tallest trees are under 27 m. The extra margin covers their crowns.
+    const margin = 12 + radius
+    const minX = Math.min(from.x, to.x) - margin, maxX = Math.max(from.x, to.x) + margin
+    const minZ = Math.min(from.z, to.z) - margin, maxZ = Math.max(from.z, to.z) + margin
+    for (let tz = Math.floor(minZ / cellSize); tz <= Math.floor(maxZ / cellSize); tz++) {
+      for (let tx = Math.floor(minX / cellSize); tx <= Math.floor(maxX / cellSize); tx++) {
+        const trees = this.chunks.get(`${tx}/${tz}`)?.trees
+        if (!trees) continue
+        for (const { x, y, z, size, type } of trees) {
+          if (x < minX || x > maxX || z < minZ || z > maxZ
+            || Math.min(from.y, to.y) > y + size * 1.2 + radius
+            || Math.max(from.y, to.y) < y - radius) continue
+          if (crossesEllipsoid(from, to, radius, x, y + size * .27, z, size * .053, size * .31, size * .053)) return true
+          if (type === 'pine' || type === 'snow') {
+            if (crossesEllipsoid(from, to, radius, x, y + size * .52, z, size * .23, size * .30, size * .23)
+              || crossesEllipsoid(from, to, radius, x, y + size * .78, z, size * .15, size * .34, size * .15)) return true
+          } else if (crossesEllipsoid(from, to, radius, x, y + size * .78, z, size * .32, size * .28, size * .30)
+            || crossesEllipsoid(from, to, radius, x + size * .15, y + size * .96, z - size * .07, size * .24, size * .24, size * .21)) return true
         }
       }
     }
