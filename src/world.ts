@@ -1,0 +1,767 @@
+import {
+  BackSide, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
+  ConeGeometry, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2, Group,
+  HemisphereLight, IcosahedronGeometry,
+  InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
+  PlaneGeometry, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace, Vector3,
+} from 'three'
+
+const seaLevel = -3
+const cellSize = 300
+const divisions = 20
+const spacing = cellSize / divisions
+const innerRadius = 4
+const outerRadius = 8
+const launchRamp = { outerX: -770.25, innerX: -718, z: 110, halfWidth: 4.5 }
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+const mix = (a: number, b: number, weight: number) => a + (b - a) * weight
+
+function smooth(a: number, b: number, value: number) {
+  const x = clamp((value - a) / (b - a), 0, 1)
+  return x * x * (3 - 2 * x)
+}
+
+function hash(x: number, z: number) {
+  let n = Math.imul(x, 374761393) + Math.imul(z, 668265263)
+  n = Math.imul(n ^ (n >>> 13), 1274126177)
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967296
+}
+
+function noise(x: number, z: number) {
+  const ix = Math.floor(x), iz = Math.floor(z)
+  const tx = smooth(0, 1, x - ix), tz = smooth(0, 1, z - iz)
+  return mix(mix(hash(ix, iz), hash(ix + 1, iz), tx), mix(hash(ix, iz + 1), hash(ix + 1, iz + 1), tx), tz)
+}
+
+function mound(x: number, z: number, cx: number, cz: number, sx: number, sz: number) {
+  return Math.exp(-(((x - cx) / sx) ** 2 + ((z - cz) / sz) ** 2))
+}
+
+function shore(z: number) {
+  return -780 + 80 * Math.sin(z / 620) + 60 * Math.cos(z / 370 + .65)
+}
+
+function lakeDistance(x: number, z: number) {
+  return Math.hypot((x + 445) / 235, (z + 1140) / 350)
+}
+
+function riverDistance(x: number, z: number) {
+  return Math.abs(x - (700 + Math.sin(z / 440) * 114 + Math.cos(z / 1750) * 155))
+}
+
+function inRunwayRegion(x: number, z: number) {
+  return x >= -122 && x <= 62 && z >= -1040 && z <= 746
+}
+
+function terrainHeight(x: number, z: number) {
+  const coastDistance = x - shore(z)
+  const lowlands = 6 + 34 * noise(x / 750 + 3, z / 635) + 18 * noise(x / 170, z / 190 + 5)
+  const easternRange = mound(x, z, 3300, -2250, 1750, 2300) * 580
+  const northernRange = mound(x, z, 1050, -3900, 950, 1350) * 330
+  const inlandRidges = 310 * smooth(550, 2100, x) * noise(x / 1510 + 5, z / 1100 + 1) ** 2
+  const ridges = (easternRange + northernRange) * (.36 + .64 * noise(x / 290, z / 340) + .28 * noise(x / 105, z / 145))
+  const broadHills = 145 * mound(x, z, -50, 1650, 880, 710)
+  let height = mix(-22, lowlands + ridges + inlandRidges + broadHills, smooth(-170, 170, coastDistance))
+  const riverDepth = -12 + 15 * smooth(13, 69, riverDistance(x, z))
+  height = mix(Math.min(height, riverDepth), height, smooth(28, 155, riverDistance(x, z)))
+  const lake = lakeDistance(x, z)
+  height = mix(-12, height, smooth(.65, 1.15, lake))
+
+  // Blend authored locations into the terrain before quantizing the visible mesh.
+  const airfieldDistance = Math.max(-156 - x, x - 76, -1080 - z, z - 765, 0)
+  height = mix(0, height, smooth(0, 175, airfieldDistance))
+  const townDistance = Math.max(Math.abs(x + 276) - 117, Math.abs(z - 145) - 104, 0)
+  height = mix(2, height, smooth(0, 110, townDistance))
+  const baseDistance = Math.max(Math.abs(x - 1800) - 125, Math.abs(z - 680) - 490, 0)
+  height = mix(30, height, smooth(0, 190, baseDistance))
+  const labDistance = Math.max(Math.abs(x - 1120) - 85, Math.abs(z + 1730) - 85, 0)
+  return mix(43, height, smooth(0, 145, labDistance))
+}
+
+function renderedHeight(x: number, z: number) {
+  const x0 = Math.floor(x / spacing) * spacing, z0 = Math.floor(z / spacing) * spacing
+  const tx = (x - x0) / spacing, tz = (z - z0) / spacing
+  const near = terrainHeight(x0, z0), far = terrainHeight(x0 + spacing, z0 + spacing)
+  if (tx + tz <= 1) {
+    return near + tx * (terrainHeight(x0 + spacing, z0) - near) + tz * (terrainHeight(x0, z0 + spacing) - near)
+  }
+  return far + (1 - tx) * (terrainHeight(x0, z0 + spacing) - far) + (1 - tz) * (terrainHeight(x0 + spacing, z0) - far)
+}
+
+function launchRampHeight(x: number) {
+  const { outerX, innerX, z } = launchRamp
+  const deckHeight = seaLevel + .55
+  return mix(deckHeight, renderedHeight(innerX, z), (x - outerX) / (innerX - outerX))
+}
+
+const earth = new Color('#6d8053')
+const grass = new Color('#6f8d47')
+const inland = new Color('#426b48')
+const scrub = new Color('#5c8160')
+const rock = new Color('#788085')
+const snow = new Color('#dce5e4')
+const sand = new Color('#c7ad7b')
+const thermal = new Color('#79884d')
+
+function surfaceColor(x: number, z: number, height: number, color: Color) {
+  const variation = noise(x / 155 + 13, z / 175 + 2)
+  color.copy(earth).lerp(grass, variation)
+  color.lerp(inland, .68 * smooth(.40, .80, noise(x / 530 + 9, z / 600)))
+  color.lerp(scrub, .55 * smooth(240, 475, height))
+  color.lerp(thermal, .50 * smooth(650, 2000, z) * (1 - smooth(-480, 200, x)))
+  color.lerp(rock, .77 * smooth(380, 660, height + 65 * variation))
+  color.lerp(snow, smooth(540, 705, height + 70 * variation))
+  color.lerp(sand, 1 - smooth(2, 15, height + 1.5 * variation))
+  if (inRunwayRegion(x, z)) {
+    const stripes = Math.sin(x * .13) * .5 + .5
+    color.lerp(grass, .42).multiplyScalar(.96 + stripes * .075)
+  }
+  color.multiplyScalar(.94 + .12 * noise(13 + x / 35, 38 + z / 35))
+}
+
+type Collider = { x: number; z: number; halfX: number; halfZ: number }
+type Tree = { x: number; y: number; z: number; size: number; type: 'pine' | 'broadleaf' | 'jungle' | 'snow' }
+type TerrainChunk = { surface: Mesh; near: boolean; vegetation?: Group; trees: Tree[] }
+type Tile = { key: string; x: number; z: number; near: boolean; distance: number }
+
+const treeTrunk = new CylinderGeometry(.17, .24, 1, 6)
+const treePine = new ConeGeometry(1, 1, 7)
+const treeBroad = new IcosahedronGeometry(1, 1)
+const bark = new MeshStandardMaterial({ color: '#55503b', roughness: 1 })
+const leafMaterial = new MeshStandardMaterial({ color: '#ffffff', roughness: 1 })
+const treePalette = {
+  pine: new Color('#355b42'),
+  broadleaf: new Color('#507b34'),
+  jungle: new Color('#2f6d43'),
+  snow: new Color('#aebfba'),
+}
+
+function makeTerrain(tileX: number, tileZ: number, material: MeshStandardMaterial, near: boolean) {
+  const count = near ? divisions : 6
+  const span = cellSize / count
+  const vertices: number[] = [], colors: number[] = [], indices: number[] = []
+  const color = new Color()
+  for (let iz = 0; iz <= count; iz++) {
+    for (let ix = 0; ix <= count; ix++) {
+      const x = tileX * cellSize + ix * span
+      const z = tileZ * cellSize + iz * span
+      const h = near ? terrainHeight(x, z) : renderedHeight(x, z)
+      vertices.push(ix * span, h - (near ? 0 : .15), iz * span)
+      surfaceColor(x, z, h, color)
+      colors.push(color.r, color.g, color.b)
+    }
+  }
+  for (let iz = 0; iz < count; iz++) {
+    for (let ix = 0; ix < count; ix++) {
+      const a = iz * (count + 1) + ix, b = a + 1, c = a + count + 1, d = c + 1
+      indices.push(a, c, b, d, b, c)
+    }
+  }
+  const geo = new BufferGeometry()
+  geo.setAttribute('position', new BufferAttribute(new Float32Array(vertices), 3))
+  geo.setAttribute('color', new BufferAttribute(new Float32Array(colors), 3))
+  geo.setIndex(indices)
+  geo.computeVertexNormals()
+  const mesh = new Mesh(geo, material)
+  mesh.position.set(tileX * cellSize, 0, tileZ * cellSize)
+  mesh.receiveShadow = true
+  return mesh
+}
+
+function makeDistantTerrain(material: MeshStandardMaterial, x: number, z: number) {
+  const size = 14_400, resolution = 64
+  const geometry = new PlaneGeometry(size, size, resolution, resolution)
+  geometry.rotateX(-Math.PI / 2)
+  const positions = geometry.getAttribute('position')
+  const colors = new Float32Array(positions.count * 3)
+  const color = new Color()
+  for (let i = 0; i < positions.count; i++) {
+    const worldX = positions.getX(i) + x
+    const worldZ = positions.getZ(i) + z
+    const height = terrainHeight(worldX, worldZ)
+    positions.setY(i, height - 19)
+    surfaceColor(worldX, worldZ, height, color)
+    color.toArray(colors, i * 3)
+  }
+  geometry.setAttribute('color', new BufferAttribute(colors, 3))
+  geometry.computeVertexNormals()
+  const mesh = new Mesh(geometry, material)
+  mesh.position.set(x, 0, z)
+  return mesh
+}
+
+function addTreeMeshes(trees: Tree[]) {
+  const group = new Group()
+  const transform = new Object3D()
+  const color = new Color()
+  const trunkBatch = new InstancedMesh(treeTrunk, bark, trees.length)
+  const pineTrees = trees.filter(t => t.type === 'pine' || t.type === 'snow')
+  const broadTrees = trees.filter(t => t.type === 'jungle' || t.type === 'broadleaf')
+  const pineBatch = new InstancedMesh(treePine, leafMaterial, pineTrees.length * 2)
+  const broadBatch = new InstancedMesh(treeBroad, leafMaterial, broadTrees.length * 2)
+  const matrixAt = (batch: InstancedMesh, index: number, x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
+    transform.position.set(x, y, z)
+    transform.scale.set(sx, sy, sz)
+    transform.updateMatrix()
+    batch.setMatrixAt(index, transform.matrix)
+  }
+  trees.forEach((tree, index) => {
+    matrixAt(trunkBatch, index, tree.x, tree.y + tree.size * .26, tree.z, tree.size * .22, tree.size * .60, tree.size * .22)
+  })
+  pineTrees.forEach((tree, index) => {
+    const { x, y, z, size, type } = tree
+    const baseColor = type === 'snow' ? treePalette.pine : treePalette[type]
+    matrixAt(pineBatch, index * 2, x, y + size * .58, z, size * .27, size * .72, size * .27)
+    pineBatch.setColorAt(index * 2, color.copy(baseColor).multiplyScalar(.84 + .24 * hash(Math.floor(x), Math.floor(z))))
+    matrixAt(pineBatch, index * 2 + 1, x, y + size * .86, z, size * .19, size * .65, size * .19)
+    pineBatch.setColorAt(index * 2 + 1, color.copy(treePalette[type]).multiplyScalar(1.02))
+  })
+  broadTrees.forEach((tree, index) => {
+    const { x, y, z, size, type } = tree
+    const dark = .77 + hash(Math.floor(z), Math.floor(x)) * .34
+    matrixAt(broadBatch, 2 * index, x, y + size * .78, z, size * .32, size * .28, size * .30)
+    broadBatch.setColorAt(2 * index, color.copy(treePalette[type]).multiplyScalar(dark))
+    matrixAt(broadBatch, 2 * index + 1, x + size * .15, y + size * .96, z - size * .07, size * .24, size * .24, size * .21)
+    broadBatch.setColorAt(2 * index + 1, color.multiplyScalar(1.13))
+  })
+  group.add(trunkBatch, pineBatch, broadBatch)
+  return group
+}
+
+const fogColor = '#a4bfce'
+
+function skyDome() {
+  const material = new ShaderMaterial({
+    side: BackSide, depthWrite: false,
+    vertexShader: `
+      varying vec3 direction;
+      void main() {
+        direction = position;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec3 direction;
+      void main() {
+        vec3 ray = normalize(direction);
+        float level = max(0.0, ray.y);
+        vec3 horizon = vec3(.67, .78, .82);
+        vec3 zenith = vec3(.23, .47, .65);
+        vec3 sky = mix(horizon, zenith, smoothstep(0.0, .87, pow(level, .56)));
+        float towardSun = max(0.0, dot(ray, normalize(vec3(-.57, .33, -.75))));
+        sky += vec3(.24, .15, .065) * pow(towardSun, 10.0);
+        sky += vec3(.13, .12, .09) * smoothstep(.994, .9985, towardSun);
+        gl_FragColor = vec4(sky, 1.0);
+      }
+    `,
+  })
+  const mesh = new Mesh(new SphereGeometry(9200, 24, 14), material)
+  mesh.frustumCulled = false
+  mesh.renderOrder = -10
+  return mesh
+}
+
+function waterSurface() {
+  const material = new ShaderMaterial({
+    side: DoubleSide,
+    uniforms: { time: { value: 0 }, fogTint: { value: new Color(fogColor) } },
+    vertexShader: `
+      varying vec3 worldPos;
+      void main() {
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        worldPos = world.xyz;
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: `
+      uniform float time;
+      uniform vec3 fogTint;
+      varying vec3 worldPos;
+      void main() {
+        vec3 eye = cameraPosition - worldPos;
+        float dist = length(eye);
+        float edge = 1.0 - smoothstep(.12, .96, abs(normalize(eye).y));
+        float waves = sin(worldPos.x * .21 + worldPos.z * .39 + time * .84);
+        waves += sin(worldPos.x * .53 - worldPos.z * .13 + time * .52) * .51;
+        float ripple = sin(worldPos.z * .72 + waves * .75 + time * .93);
+        float fade = 1.0 - smoothstep(90.0, 2100.0, dist);
+        vec3 water = mix(vec3(.026, .18, .24), vec3(.13, .37, .44), edge);
+        water += vec3(.074, .13, .119) * (waves * .17 + ripple * .13) * fade;
+        float glint = pow(max(0.0, dot(normalize(vec3(-eye.x, abs(eye.y), -eye.z)), normalize(vec3(-.57, .33, -.75)))), 13.0);
+        water += vec3(.13, .095, .045) * glint;
+        water = mix(water, fogTint, 1.0 - exp(-dist * dist * .000000041));
+        gl_FragColor = vec4(water, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  })
+  const mesh = new Mesh(new PlaneGeometry(16000, 16000, 1, 1), material)
+  mesh.rotation.x = -Math.PI / 2
+  mesh.position.y = seaLevel
+  return mesh
+}
+
+function cloudLayer() {
+  const points: number[] = [], offsets: number[] = [], uv: number[] = [], indices: number[] = []
+  for (let cluster = 0; cluster < 44; cluster++) {
+    const cx = (hash(cluster, 103) - .5) * 11500
+    const cz = (hash(cluster, 213) - .5) * 12750
+    const cy = 290 + hash(cluster, 358) * 580
+    const puffs = 4 + Math.floor(hash(cluster, 444) * 5)
+    for (let j = 0; j < puffs; j++) {
+      const x = cx + (hash(cluster, j + 27) - .5) * 380
+      const z = cz + (hash(cluster, j + 41) - .5) * 330
+      const y = cy + hash(cluster, j + 93) * 74
+      const width = 115 + hash(cluster, j + 17) * 215
+      const height = 50 + hash(cluster, j + 89) * 125
+      const i = points.length / 3
+      for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
+        points.push(x, y, z)
+        offsets.push((u - .5) * width, (v - .5) * height)
+        uv.push(u, v)
+      }
+      indices.push(i, i + 1, i + 2, i, i + 2, i + 3)
+    }
+  }
+  const geometry = new BufferGeometry()
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(points), 3))
+  geometry.setAttribute('offset', new BufferAttribute(new Float32Array(offsets), 2))
+  geometry.setAttribute('uv', new BufferAttribute(new Float32Array(uv), 2))
+  geometry.setIndex(indices)
+  const material = new ShaderMaterial({
+    transparent: true, depthWrite: false, side: DoubleSide,
+    vertexShader: `
+      attribute vec2 offset;
+      varying vec2 cloudUv;
+      varying float range;
+      varying vec3 center;
+      void main() {
+        cloudUv = uv;
+        center = position;
+        vec4 viewPos = modelViewMatrix * vec4(position, 1.0);
+        range = length(viewPos.xyz);
+        viewPos.xy += offset;
+        gl_Position = projectionMatrix * viewPos;
+      }
+    `,
+    fragmentShader: `
+      varying vec2 cloudUv;
+      varying float range;
+      varying vec3 center;
+      void main() {
+        vec2 p = (cloudUv - .5) * 2.0;
+        float ripple = sin(p.x * 8.0 + center.x) * cos(p.y * 6.0 + center.z);
+        float density = 1.0 - smoothstep(.12, 1.0, length(p) + ripple * .072);
+        float opacity = density * .66 * smoothstep(85.0, 245.0, range) * (1.0 - smoothstep(3900.0, 7800.0, range));
+        vec3 haze = mix(vec3(.63, .73, .78), vec3(.98, .988, .975), smoothstep(-.8, .70, p.y));
+        gl_FragColor = vec4(haze, opacity);
+      }
+    `,
+  })
+  const clouds = new Mesh(geometry, material)
+  clouds.frustumCulled = false
+  return clouds
+}
+
+const asphalt = new MeshStandardMaterial({ color: '#444b47', roughness: .91 })
+const apronMaterial = new MeshStandardMaterial({ color: '#696d64', roughness: 1 })
+const marking = new MeshBasicMaterial({ color: '#dddfcb' })
+const taxiPaint = new MeshBasicMaterial({ color: '#ccaa47' })
+const trim = new MeshStandardMaterial({ color: '#334145', roughness: .75 })
+const blueGlass = new MeshStandardMaterial({ color: '#4c777f', roughness: .28, metalness: .17 })
+const roofMetal = new MeshStandardMaterial({ color: '#314a51', roughness: .77 })
+const door = new MeshStandardMaterial({ color: '#253336', roughness: 1 })
+const concrete = new MeshStandardMaterial({ color: '#929084', roughness: 1 })
+const oakWood = new MeshStandardMaterial({ color: '#6f5438', roughness: .95 })
+const red = new MeshStandardMaterial({ color: '#a44a38', roughness: .87 })
+
+export class World {
+  readonly locations = {
+    spawn: new Vector3(-32, 0, 510),
+    service: new Vector3(-82, 0, 492),
+    hospital: new Vector3(-250, 2, 176),
+    lab: new Vector3(1120, 43, -1730),
+    military: new Vector3(1800, 30, 680),
+    marina: new Vector3(-754, seaLevel, 115),
+    town: new Vector3(-270, 2, 90),
+    runway: new Vector3(0, 0, 0),
+  }
+
+  private readonly ground = new Group()
+  private readonly landmarks = new Group()
+  private readonly chunks = new Map<string, TerrainChunk>()
+  private readonly colliders: Collider[] = []
+  private readonly terrainMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 1 })
+  private readonly sky = skyDome()
+  private readonly water = waterSurface()
+  private readonly clouds = cloudLayer()
+  private distantTerrain?: Mesh
+  private pendingChunks: Tile[] = []
+  private lastX = Infinity
+  private lastZ = Infinity
+
+  constructor(scene: Scene) {
+    scene.fog ??= new FogExp2(fogColor, .00019)
+    scene.add(this.sky, this.water, this.clouds, this.ground, this.landmarks)
+    const ambient = new HemisphereLight('#d9e8ff', '#79765d', 1.25)
+    const sun = new DirectionalLight('#fff0d8', 2.25)
+    sun.position.set(-260, 205, -335)
+    scene.add(ambient, sun)
+    this.buildAirfield()
+    this.buildTown()
+    this.buildSpecialSites()
+    this.update(this.locations.spawn, 0)
+  }
+
+  sample(x: number, z: number) {
+    if (x >= launchRamp.outerX && x <= launchRamp.innerX && Math.abs(z - launchRamp.z) <= launchRamp.halfWidth) {
+      const height = launchRampHeight(x)
+      return { floor: height, height, water: false }
+    }
+    const marina = this.locations.marina
+    const onMainPier = Math.abs(x - marina.x) <= 22 && Math.abs(z - marina.z - 8) <= 2.5
+    const onSidePier = Math.abs(x - marina.x + 20) <= 2.5 && Math.abs(z - marina.z - 14) <= 7.5
+    if (onMainPier || onSidePier) {
+      const height = seaLevel + (onMainPier ? .94 : .91)
+      return { floor: height, height, water: false }
+    }
+    const floor = renderedHeight(x, z)
+    const water = floor < seaLevel
+    return { floor, height: water ? seaLevel : floor, water }
+  }
+
+  blocks(x: number, z: number, radius: number) {
+    for (const { x: cx, z: cz, halfX, halfZ } of this.colliders) {
+      const dx = Math.max(Math.abs(cx - x) - halfX, 0)
+      const dz = Math.max(Math.abs(cz - z) - halfZ, 0)
+      if (dx * dx + dz * dz < radius * radius) return true
+    }
+    const tx = Math.floor(x / cellSize), tz = Math.floor(z / cellSize)
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const chunk = this.chunks.get(`${tx + dx}/${tz + dz}`)
+        if (!chunk) continue
+        for (const tree of chunk.trees) {
+          const reach = radius + tree.size * .045
+          if ((tree.x - x) ** 2 + (tree.z - z) ** 2 < reach * reach) return true
+        }
+      }
+    }
+    return false
+  }
+
+  update(position: Vector3, elapsed: number) {
+    this.sky.position.copy(position)
+    this.water.material.uniforms.time.value = elapsed
+    this.water.position.x = position.x
+    this.water.position.z = position.z
+    this.clouds.position.x = elapsed * .6 + Math.round(position.x / 9000) * 9000
+    this.clouds.position.z = elapsed * -.22 + Math.round(position.z / 9000) * 9000
+    const distantX = Math.round(position.x / 2400) * 2400
+    const distantZ = Math.round(position.z / 2400) * 2400
+    if (!this.distantTerrain || this.distantTerrain.position.x !== distantX || this.distantTerrain.position.z !== distantZ) {
+      this.distantTerrain?.removeFromParent()
+      this.distantTerrain?.geometry.dispose()
+      this.distantTerrain = makeDistantTerrain(this.terrainMaterial, distantX, distantZ)
+      this.ground.add(this.distantTerrain)
+    }
+    const tx = Math.floor(position.x / cellSize), tz = Math.floor(position.z / cellSize)
+    if (tx !== this.lastX || tz !== this.lastZ) {
+      this.lastX = tx
+      this.lastZ = tz
+      const wanted = new Set<string>()
+      this.pendingChunks = []
+      for (let dz = -outerRadius; dz <= outerRadius; dz++) {
+        for (let dx = -outerRadius; dx <= outerRadius; dx++) {
+          const x = tx + dx, z = tz + dz
+          const key = `${x}/${z}`
+          const distance = Math.max(Math.abs(dx), Math.abs(dz))
+          const near = distance <= innerRadius
+          wanted.add(key)
+          if (this.chunks.get(key)?.near !== near) this.pendingChunks.push({ key, x, z, near, distance })
+        }
+      }
+      for (const [key, chunk] of this.chunks) {
+        if (!wanted.has(key)) {
+          this.removeChunk(chunk)
+          this.chunks.delete(key)
+        }
+      }
+      this.pendingChunks.sort((a, b) => b.distance - a.distance)
+    }
+
+    // Keep nearby collision geometry present and spread the distant work over frames.
+    const deadline = performance.now() + 5
+    while (this.pendingChunks.length > 0) {
+      const tile = this.pendingChunks[this.pendingChunks.length - 1]
+      if (tile.distance > 1 && performance.now() >= deadline) break
+      this.pendingChunks.pop()
+      this.addChunk(tile)
+    }
+  }
+
+  private addChunk({ key, x, z, near }: Tile) {
+    const current = this.chunks.get(key)
+    if (current) this.removeChunk(current)
+    const surface = makeTerrain(x, z, this.terrainMaterial, near)
+    const trees = near ? this.treesFor(x, z) : []
+    const vegetation = trees.length ? addTreeMeshes(trees) : undefined
+    this.chunks.set(key, { surface, near, trees, vegetation })
+    this.ground.add(surface)
+    if (vegetation) this.ground.add(vegetation)
+  }
+
+  private removeChunk(chunk: TerrainChunk) {
+    chunk.surface.removeFromParent()
+    chunk.surface.geometry.dispose()
+    chunk.vegetation?.traverse(object => {
+      if (object instanceof InstancedMesh) object.dispose()
+    })
+    chunk.vegetation?.removeFromParent()
+  }
+
+  private treesFor(tx: number, tz: number) {
+    const trees: Tree[] = []
+    for (let iz = 0; iz < 8; iz++) {
+      for (let ix = 0; ix < 8; ix++) {
+        const sx = tx * 8 + ix, sz = tz * 8 + iz
+        const x = (sx + .12 + .76 * hash(sx, 17 + sz)) * cellSize / 8
+        const z = (sz + .12 + .76 * hash(sx + 52, sz)) * cellSize / 8
+        const y = renderedHeight(x, z)
+        if (y < 3 || y > 695 || inRunwayRegion(x, z) || Math.hypot(x + 276, z - 146) < 184) continue
+        if (Math.abs(x - 1800) < 220 && Math.abs(z - 680) < 555) continue
+        if (Math.hypot(x - 1120, z + 1730) < 125 || Math.abs(z - 115) < 10 && x > -755 && x < -90) continue
+        if (Math.abs(z - 430) < 8 && x > -245 && x < -118) continue
+        const woodland = noise(x / 460 + 21, z / 420 + 4)
+        const threshold = x > 1130 || z > 1250 ? .31 : .46
+        if (woodland * .68 + hash(sx + 36, sz - 43) * .32 < threshold) continue
+        const type = y > 490 ? 'snow' : z > 1470 && x < 640 ? 'jungle' : woodland > .65 ? 'broadleaf' : 'pine'
+        const size = (type === 'jungle' ? 16 : type === 'broadleaf' ? 10 : 9) + hash(sx + 18, sz - 64) * 11
+        trees.push({ x, y, z, size, type })
+      }
+    }
+    return trees
+  }
+
+  private box(x: number, y: number, z: number, width: number, height: number, depth: number, material: MeshStandardMaterial | MeshBasicMaterial, solid = false) {
+    const mesh = new Mesh(new BoxGeometry(width, height, depth), material)
+    mesh.position.set(x, y, z)
+    mesh.receiveShadow = true
+    if (solid) {
+      mesh.castShadow = true
+      this.colliders.push({ x, z, halfX: width / 2, halfZ: depth / 2 })
+    }
+    this.landmarks.add(mesh)
+    return mesh
+  }
+
+  private flat(x: number, y: number, z: number, width: number, depth: number, material: MeshStandardMaterial | MeshBasicMaterial) {
+    const plane = new Mesh(new PlaneGeometry(width, depth), material)
+    plane.rotation.x = -Math.PI / 2
+    plane.position.set(x, y, z)
+    plane.receiveShadow = true
+    this.landmarks.add(plane)
+    return plane
+  }
+
+  private ribbon(points: readonly [number, number][], width: number) {
+    const values: number[] = [], faces: number[] = []
+    for (let i = 0; i < points.length; i++) {
+      const [x, z] = points[i]
+      const [px, pz] = points[Math.max(0, i - 1)]
+      const [nx, nz] = points[Math.min(points.length - 1, i + 1)]
+      const length = Math.hypot(nx - px, nz - pz) || 1
+      const sx = (nz - pz) * width / (2 * length), sz = (px - nx) * width / (2 * length)
+      for (const side of [-1, 1]) {
+        const edgeX = x + sx * side, edgeZ = z + sz * side
+        values.push(edgeX, renderedHeight(edgeX, edgeZ) + .055, edgeZ)
+      }
+      if (i) {
+        const a = 2 * i - 2
+        faces.push(a, a + 2, a + 1, a + 1, a + 2, a + 3)
+      }
+    }
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', new BufferAttribute(new Float32Array(values), 3))
+    geometry.setIndex(faces)
+    geometry.computeVertexNormals()
+    const road = new Mesh(geometry, asphalt)
+    road.receiveShadow = true
+    this.landmarks.add(road)
+  }
+
+  private sign(label: string, x: number, y: number, z: number, width: number, height: number, angle: number, color = '#2c4548', background = '#e7e7d4') {
+    const canvas = document.createElement('canvas')
+    canvas.width = 512
+    canvas.height = 128
+    const context = canvas.getContext('2d')
+    if (!context) return
+    context.fillStyle = background
+    context.fillRect(0, 0, 512, 128)
+    context.fillStyle = color
+    context.font = 'bold 73px sans-serif'
+    context.textAlign = 'center'
+    context.textBaseline = 'middle'
+    context.fillText(label, 256, 67, 460)
+    const map = new CanvasTexture(canvas)
+    map.colorSpace = SRGBColorSpace
+    const panel = new Mesh(new PlaneGeometry(width, height), new MeshBasicMaterial({ map, side: DoubleSide }))
+    panel.position.set(x, y, z)
+    panel.rotation.y = angle
+    this.landmarks.add(panel)
+  }
+
+  private runway(x: number, y: number, z: number, length: number, width: number, labels = true) {
+    this.flat(x, y + .028, z, width, length, asphalt)
+    for (const side of [-1, 1]) {
+      this.flat(x + side * (width / 2 - 1.2), y + .047, z, .24, length - 10, marking)
+      for (let i = 0; i < 6; i++) {
+        for (const end of [-1, 1]) {
+          this.flat(x + side * (2.5 + 2.15 * i), y + .048, z + end * (length / 2 - 21), 1.15, 20, marking)
+        }
+      }
+    }
+    for (let d = -length / 2 + 78; d <= length / 2 - 78; d += 34) {
+      this.flat(x, y + .049, z + d, .41, 15, marking)
+    }
+    if (labels) {
+      for (const end of [-1, 1]) {
+        const canvas = document.createElement('canvas')
+        canvas.width = 128
+        canvas.height = 128
+        const c = canvas.getContext('2d')
+        if (!c) continue
+        c.fillStyle = '#e4e6d6'
+        c.font = 'bold 104px sans-serif'
+        c.textAlign = 'center'
+        c.textBaseline = 'middle'
+        c.fillText(end > 0 ? '36' : '18', 64, 69)
+        const map = new CanvasTexture(canvas)
+        map.colorSpace = SRGBColorSpace
+        const plate = this.flat(x, y + .052, z + end * (length / 2 - 51), 8, 11, new MeshBasicMaterial({ map, transparent: true, depthWrite: false }))
+        plate.rotateZ(end < 0 ? Math.PI : 0)
+      }
+    }
+  }
+
+  private building(x: number, y: number, z: number, width: number, depth: number, height: number, wall: MeshStandardMaterial, windows = true) {
+    this.box(x, y + height / 2, z, width, height, depth, wall, true)
+    this.box(x, y + height + .25, z, width + .5, .5, depth + .5, roofMetal)
+    if (windows) {
+      const count = Math.max(2, Math.floor(width / 4))
+      for (let i = 0; i < count; i++) {
+        const xn = x + (i + .5 - count / 2) * (width / count)
+        this.box(xn, y + height * .60, z + depth / 2 + .01, width / (count * 1.8), height * .24, .08, blueGlass)
+      }
+    }
+  }
+
+  private buildAirfield() {
+    this.runway(0, 0, -150, 1700, 34)
+    this.flat(-48, .018, 483, 61, 110, apronMaterial)
+    this.flat(-9, .019, 490, 32, 14, apronMaterial)
+    this.flat(-9, .054, 490, 32, .25, taxiPaint)
+    this.flat(-24.4, .041, 483, .19, 110, taxiPaint)
+    for (let i = 0; i < 4; i++) {
+      const z = 445 + i * 18
+      this.flat(-34, .042, z, 13, .12, marking)
+      this.flat(-40.5, .042, z + 4, .12, 8, marking)
+    }
+    this.building(-97, 0, 482, 26, 29, 8, concrete, false)
+    this.box(-84, 3.4, 482, .14, 6.3, 18.5, door)
+    for (let i = -4; i <= 4; i++) this.box(-83.91, 3.4, 482 + i * 2, .08, 6.3, .075, trim)
+    this.sign('ALDER FIELD', -83.87, 7.07, 482, 16, 1.9, Math.PI / 2)
+    this.building(-98, 0, 516, 16, 15, 4, concrete)
+    this.sign('SERVICE', -98, 3.43, 523.56, 6, 1.5, 0)
+    this.building(-72, 0, 447, 9.5, 9, 3.8, roofMetal)
+    this.box(-72, 7.1, 447, 4.2, 6.8, 4.2, concrete)
+    this.box(-72, 11.3, 447, 6.6, 2.2, 6.7, blueGlass)
+    this.box(-72, 12.62, 447, 6.9, .45, 7, roofMetal)
+    this.box(-72, 14.3, 447, .22, 3.2, .22, trim)
+    this.box(-72, 15.6, 447, 2.9, .13, .15, trim)
+    this.box(-53, 3.1, 449, .12, 6.2, .12, trim)
+    const windsock = new Mesh(new CylinderGeometry(.14, .43, 2.25, 12, 1, true), red)
+    windsock.rotation.z = Math.PI / 2
+    windsock.position.set(-51.9, 6.0, 449)
+    this.landmarks.add(windsock)
+    this.buildGroundCrew(-49, 0, 499)
+    this.buildGroundCrew(-62, 0, 472)
+  }
+
+  private buildGroundCrew(x: number, y: number, z: number) {
+    const vest = new MeshStandardMaterial({ color: '#dca23f', roughness: .91 })
+    const skin = new MeshStandardMaterial({ color: '#a66f53', roughness: 1 })
+    this.box(x, y + 1.13, z, .40, .57, .24, vest)
+    this.box(x, y + .92, z, .401, .08, .242, marking)
+    this.box(x - .11, y + .48, z, .16, .86, .17, trim)
+    this.box(x + .11, y + .48, z, .16, .86, .17, trim)
+    this.box(x + .27, y + 1.08, z, .13, .55, .13, trim).rotation.z = .13
+    this.box(x - .36, y + 1.55, z, .12, .63, .14, trim).rotation.z = .58
+    const head = new Mesh(new SphereGeometry(.135, 9, 6), skin)
+    head.position.set(x, y + 1.62, z)
+    this.landmarks.add(head)
+    this.box(x - .51, y + 1.92, z, .09, .27, .07, vest).rotation.z = .58
+    this.colliders.push({ x, z, halfX: .25, halfZ: .16 })
+  }
+
+  private buildTown() {
+    this.flat(-273, 2.02, 145, 213, 11, asphalt)
+    this.flat(-253, 2.022, 145, 10, 168, asphalt)
+    const brick = new MeshStandardMaterial({ color: '#935e4b', roughness: 1 })
+    const plaster = new MeshStandardMaterial({ color: '#b3ad94', roughness: .98 })
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 5; col++) {
+        const x = -355 + col * 36, z = 85 + row * 50
+        if (Math.abs(x + 250) < 24 && Math.abs(z - 176) < 22 || Math.abs(x + 253) < 9 || Math.abs(z - 145) < 12) continue
+        const h = 6 + 13 * hash(col + 62, row)
+        this.building(x, 2, z, 14 + col, 17, h, col % 3 ? plaster : brick)
+      }
+    }
+    this.building(-252, 2, 195, 32, 18, 8, concrete)
+    this.sign('HOSPITAL', -252, 6.1, 185.86, 13, 2.6, Math.PI, '#e9e9dc', '#476659')
+    const roadToMarina: [number, number][] = []
+    for (let x = -340; x >= -740; x -= 12) roadToMarina.push([x, 115])
+    this.ribbon(roadToMarina, 6.7)
+    const airfieldRoad: [number, number][] = []
+    for (let x = -93; x >= -250; x -= 10) airfieldRoad.push([x, 430])
+    for (let z = 425; z >= 193; z -= 10) airfieldRoad.push([-250, z])
+    this.ribbon(airfieldRoad, 6.6)
+  }
+
+  private buildSpecialSites() {
+    const military = this.locations.military
+    this.runway(military.x, military.y, military.z, 900, 32, false)
+    this.flat(military.x - 53, military.y + .025, military.z + 160, 98, 90, apronMaterial)
+    this.building(military.x - 81, military.y, military.z + 160, 42, 42, 13, trim)
+    this.sign('NORTH BASE', military.x - 81, military.y + 10, military.z + 181.05, 16, 2.8, 0)
+    const lab = this.locations.lab
+    this.flat(lab.x, lab.y + .031, lab.z, 150, 115, apronMaterial)
+    this.building(lab.x + 23, lab.y, lab.z - 18, 46, 26, 11, roofMetal)
+    this.sign('RESEARCH', lab.x + 23, lab.y + 8.6, lab.z - 4.92, 16, 2.9, 0)
+    this.building(lab.x - 34, lab.y, lab.z - 13, 16, 20, 7, concrete)
+    this.flat(lab.x, lab.y + .048, lab.z + 37, 24, 24, taxiPaint)
+    const marina = this.locations.marina
+    const { innerX, outerX, z, halfWidth } = launchRamp
+    const rampGeometry = new BufferGeometry()
+    const yOuter = launchRampHeight(outerX) + .015
+    const yInner = launchRampHeight(innerX) + .015
+    rampGeometry.setAttribute('position', new BufferAttribute(new Float32Array([
+      outerX, yOuter, z - halfWidth, outerX, yOuter, z + halfWidth,
+      innerX, yInner, z - halfWidth, innerX, yInner, z + halfWidth,
+    ]), 3))
+    rampGeometry.setIndex([0, 1, 2, 1, 3, 2])
+    rampGeometry.computeVertexNormals()
+    const ramp = new Mesh(rampGeometry, concrete)
+    ramp.receiveShadow = true
+    this.landmarks.add(ramp)
+    for (let x = outerX + 6; x < -740; x += 8) {
+      this.box(x, launchRampHeight(x) - 1.12, z - halfWidth + .25, .48, 2.2, .48, oakWood)
+      this.box(x, launchRampHeight(x) - 1.12, z + halfWidth - .25, .48, 2.2, .48, oakWood)
+    }
+    this.box(marina.x, seaLevel + .72, marina.z + 8, 44, .44, 5, oakWood)
+    this.box(marina.x - 20, seaLevel + .70, marina.z + 14, 5, .42, 15, oakWood)
+    for (let i = -3; i <= 3; i++) this.box(marina.x + 6 * i, seaLevel + .32, marina.z + 8, .34, 3.5, .34, oakWood)
+    this.sign('MARINA', marina.x + 17, seaLevel + 2.2, marina.z + 8, 5, 1.12, 0)
+  }
+}

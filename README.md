@@ -1,2 +1,42 @@
-# Simulator
-3d plane simulator.
+# Alder Basin Flight Simulator
+
+A 3D browser simulator with a civilian airstrip, an explorable coastal region, and aircraft that respond to thrust, lift, drag, gravity, and individual part condition.
+
+Version 0.1.0 was implemented by Codex.
+
+## Run locally
+
+Requires Node.js 20.19+ or 22.12+.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open the URL Vite prints. Use `npm run build` for the static production build in `dist/`.
+
+## Fly the Alder with AZERTY
+
+1. Select **Start flight**. Approach the nearby parked Alder 120 and press **E** to board.
+2. Hold **Shift** to increase throttle. Use **A/R** or **Q/D** to steer during the ground roll. Hold **S** to raise the nose and release it once you are climbing.
+3. Use **Z/S** to pitch, **Q/D** to bank, and **A/R** to use the rudder. Press **C** to cycle chase, cockpit, and cinematic views.
+4. Use **Ctrl** to reduce throttle for the approach. Touch down gently, brake with **Space**, then press **E** to leave the seat.
+
+| Key | Action |
+| --- | --- |
+| ZQSD, Shift | Walk and sprint |
+| Mouse drag or arrow keys | Look around on foot |
+| Space or Ctrl in water | Swim up or down |
+| E | Board or leave a stopped vehicle |
+| F | Use nearby repairs, hospital recovery, or lab service |
+| I | Switch damage display |
+| M, H | Map and controls |
+| Esc | Pause |
+| Backtick or slash | Open the command console |
+| `/cheats` | Toggle cheat mode |
+| `/tp <x> <y> <z>` | Teleport with cheats enabled |
+| `/invincible` | Toggle player invincibility with cheats enabled |
+
+The marina has a car and a boat. Operate them with **Z/S**, **Q/D**, and **Space**. Use **M** to locate the civilian service hangar, hospital, marina, north airbase, and research site.
+
+The flight and surface simulations use a fixed 120 Hz update. Rendering interpolates between simulation states.

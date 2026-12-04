@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111c1b">
+    <meta name="description" content="A browser flight simulator. Walk to your aircraft, take off, and explore the coast.">
+    <title>Alder Airfield | Simulator</title>
+  </head>
+  <body>
+    <main id="simulator">
+      <div id="scene" aria-label="Simulator world"></div>
+      <section id="title-screen" aria-labelledby="title">
+        <header class="title-header">
+          <span class="airfield-mark" aria-hidden="true"><i></i></span>
+          <span>ALDER<br>AIRFIELD</span>
+        </header>
+        <div class="title-content">
+          <div class="title-location"><span></span> CIVILIAN AIRSTRIP</div>
+          <h1 id="title">Flight<br>Simulator</h1>
+          <p>Walk to the Alder 120, roll onto the runway, and fly the coast.</p>
+          <button class="primary-button" type="button" data-action="start">Start at the airfield</button>
+          <button class="title-controls" type="button" data-ui="help">View controls <kbd>H</kbd></button>
+        </div>
+      </section>
+
+      <section id="flight-hud" aria-label="Flight instruments" hidden>
+        <header class="hud-header">
+          <div class="hud-brand">
+            <span class="airfield-mark" aria-hidden="true"><i></i></span>
+            <div><span class="caption" id="mode-label"></span><strong id="vehicle-label"></strong></div>
+          </div>
+          <nav class="tool-nav" aria-label="Simulator tools">
+            <button type="button" data-ui="map" aria-controls="map-panel" aria-expanded="false">Map <kbd>M</kbd></button>
+            <button type="button" data-ui="help" aria-controls="help-panel" aria-expanded="false">Controls <kbd>H</kbd></button>
+            <button type="button" data-ui="pause" aria-controls="pause-panel" aria-expanded="false">Pause <kbd>Esc</kbd></button>
+          </nav>
+        </header>
+
+        <div class="compass" aria-label="Compass heading">
+          <div class="compass-ruler" aria-hidden="true"></div>
+          <div class="compass-center"><span id="direction-label">N</span> <b id="heading-label">000°</b></div>
+        </div>
+
+        <div class="flight-indicators" aria-label="Flight instruments">
+          <div class="speed-stat">
+            <span class="caption" id="speed-caption">Speed</span>
+            <div><strong id="speed-label">0</strong><span id="speed-unit">km/h</span></div>
+          </div>
+          <dl class="small-stats">
+            <div><dt>ALT</dt><dd id="altitude-label">0 m</dd></div>
+            <div><dt>LOAD</dt><dd id="g-label">1.0 G</dd></div>
+            <div><dt>PWR</dt><dd id="throttle-label">0%</dd></div>
+          </dl>
+          <div class="coordinates" id="coordinate-label"></div>
+        </div>
+
+        <div class="center-actions">
+          <p id="context-hint"></p>
+          <button class="context-button" type="button" data-action="interact" id="interact-button" hidden><kbd>E</kbd><span>Interact</span></button>
+          <button class="context-button" type="button" data-action="service" id="service-button" hidden><kbd>F</kbd><span>Service</span></button>
+        </div>
+
+        <aside class="right-instruments" aria-label="Vehicle status">
+          <button type="button" data-action="camera" id="camera-button"><span id="camera-label"></span> <kbd>C</kbd></button>
+          <div class="condition-panel">
+            <button type="button" data-ui="condition" aria-pressed="false" id="condition-button"><span id="condition-label">Condition</span><strong id="condition-value">100%</strong><kbd>I</kbd></button>
+            <div class="condition-meter" role="progressbar" aria-label="Condition" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span id="condition-fill"></span></div>
+            <div id="condition-model" aria-label="Three-dimensional condition model" role="img" hidden></div>
+            <ul id="parts-list" aria-label="Component condition" hidden></ul>
+          </div>
+        </aside>
+      </section>
+
+      <section class="panel help-panel" id="help-panel" role="dialog" aria-modal="false" aria-labelledby="help-title" hidden>
+        <div class="panel-header"><div><p class="caption">Pilot reference</p><h2 id="help-title">AZERTY controls</h2></div><button class="close-button" data-ui="help" aria-label="Close controls">×</button></div>
+        <div class="help-columns">
+          <div>
+            <h3>On foot</h3>
+            <dl class="key-list">
+              <div><dt>Move</dt><dd><kbd>Z</kbd> <kbd>Q</kbd> <kbd>S</kbd> <kbd>D</kbd></dd></div>
+              <div><dt>Look</dt><dd>Drag / Arrow keys</dd></div>
+              <div><dt>Sprint</dt><dd><kbd>Shift</kbd></dd></div>
+              <div><dt>Board / exit</dt><dd><kbd>E</kbd></dd></div>
+              <div><dt>Swim up / down</dt><dd><kbd>Space</kbd> <kbd>Ctrl</kbd></dd></div>
+            </dl>
+          </div>
+          <div>
+            <h3>In flight</h3>
+            <dl class="key-list">
+              <div><dt>Pitch down / up</dt><dd><kbd>Z</kbd> <kbd>S</kbd></dd></div>
+              <div><dt>Bank left / right</dt><dd><kbd>Q</kbd> <kbd>D</kbd></dd></div>
+              <div><dt>Rudder / taxi</dt><dd><kbd>A</kbd> <kbd>R</kbd></dd></div>
+              <div><dt>Throttle up / down</dt><dd><kbd>Shift</kbd> <kbd>Ctrl</kbd></dd></div>
+              <div><dt>Wheel brake</dt><dd><kbd>Space</kbd></dd></div>
+              <div><dt>Training rounds / rocket</dt><dd><kbd>W</kbd> <kbd>X</kbd></dd></div>
+            </dl>
+          </div>
+        </div>
+        <div class="help-footer"><span><kbd>C</kbd> Camera</span><span><kbd>I</kbd> Condition</span><span><kbd>M</kbd> Map</span><span><kbd>F</kbd> Service</span><span><kbd>/</kbd> Console</span></div>
+        <p class="help-note">Training weapons are available in the Kestrel and Peregrine. Enter <code>/cheats</code> to toggle cheat mode.</p>
+      </section>
+
+      <section class="panel map-panel" id="map-panel" role="dialog" aria-modal="false" aria-labelledby="map-title" hidden>
+        <div class="panel-header"><div><p class="caption">Navigation</p><h2 id="map-title">Area map</h2></div><button class="close-button" data-ui="map" aria-label="Close map">×</button></div>
+        <canvas id="map-canvas" aria-label="Map of nearby landmarks and your position" role="img"></canvas>
+        <ul id="map-landmarks" aria-label="Landmark coordinates"></ul>
+      </section>
+
+      <section class="panel pause-panel" id="pause-panel" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
+        <div class="panel-header"><div><p class="caption">Simulator</p><h2 id="pause-title">Paused</h2></div></div>
+        <div class="dialog-actions">
+          <button class="primary-button" type="button" data-ui="pause">Resume</button>
+          <button class="secondary-button" type="button" data-action="restart">Restart at the airfield</button>
+        </div>
+      </section>
+
+      <section class="panel crash-panel" id="crash-panel" role="dialog" aria-modal="true" aria-labelledby="crash-title" hidden>
+        <div class="panel-header"><div><p class="caption">Recovery</p><h2 id="crash-title">Flight ended</h2></div></div>
+        <p id="crash-reason"></p>
+        <div class="dialog-actions"><button class="primary-button" type="button" data-action="restart">Restart at the airfield</button></div>
+      </section>
+
+      <form class="panel console-panel" id="console-panel" autocomplete="off" hidden>
+        <label for="console-input">Command console</label>
+        <div><input id="console-input" type="text" spellcheck="false" placeholder="/help"><button type="submit">Run</button></div>
+      </form>
+
+      <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
