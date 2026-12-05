@@ -1,5 +1,5 @@
 import {
-  Color, MathUtils, PCFSoftShadowMap, PerspectiveCamera, Quaternion, Scene, Vector3, WebGLRenderer,
+  Color, MathUtils, PerspectiveCamera, Quaternion, Scene, Vector3, WebGLRenderer,
 } from 'three';
 import { Aircraft, aircraftSpecs } from './flight';
 import { Person, SurfaceVehicle } from './ground';
@@ -7,6 +7,7 @@ import { HUD } from './hud';
 import { makeAircraftVisual, makeBoatVisual, makeCarVisual, makeHumanVisual } from './models';
 import { crossesBox, World } from './world';
 import { bindings, lerpAngle, readPreference, savePreference } from './controls';
+import { Graphics, qualities, times, timeNames, type Quality, type TimeOfDay } from './graphics';
 import { TrainingRange } from './training';
 import './styles.css';
 
@@ -17,12 +18,12 @@ const scene = new Scene();
 const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.65));
 renderer.setClearColor(new Color('#a6c9d5'));
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = PCFSoftShadowMap;
 hud.scene.appendChild(renderer.domElement);
 hud.attachRenderer(renderer);
 const camera = new PerspectiveCamera(65, 1, 0.12, 18000);
 const world = new World(scene);
+const graphics = new Graphics(renderer, scene, camera, world);
+let timeOfDay = readPreference('time', times, 'golden');
 const training = new TrainingRange(scene);
 const cameraNames = ['Chase', 'Cockpit', 'Cinematic'] as const;
 const fixedStep = 1 / 120;
@@ -112,12 +113,12 @@ const ground = {
 
 function resize() {
   const { clientWidth: width, clientHeight: height } = hud.scene;
-  renderer.setSize(Math.max(width, 1), Math.max(height, 1), false);
-  camera.aspect = Math.max(width, 1) / Math.max(height, 1);
-  camera.updateProjectionMatrix();
+  graphics.resize(width, height);
 }
 window.addEventListener('resize', resize);
 resize();
+applyQuality(readPreference('quality', qualities, 'medium'));
+applyTime(timeOfDay);
 
 function down(...codes: string[]) {
   return codes.some((code) => keys.has(code));
@@ -280,12 +281,32 @@ function reset() {
   keys.clear();
 }
 
+function applyQuality(requested: Quality) {
+  const effective = graphics.setQuality(requested);
+  hud.updateSetting('quality', effective);
+  savePreference('quality', effective);
+  if (effective !== requested) hud.notify('Using Low graphics on this device.');
+}
+
+function applyTime(time: TimeOfDay) {
+  timeOfDay = time;
+  hud.updateSetting('time', time);
+  savePreference('time', time);
+  graphics.setTime(time);
+}
+
 function runCommand(input?: string) {
   const [command, ...args] = (input ?? '').trim().toLowerCase().split(/\s+/);
   if (command === '/cheats') {
     cheats = !cheats;
     if (!cheats) person.invincible = false;
     hud.notify(cheats ? 'Cheat mode enabled' : 'Cheat mode disabled');
+    return;
+  }
+  if (command === '/time') {
+    const time = times.find(value => value === args[0]);
+    if (time) { applyTime(time); hud.notify(timeNames[time]); }
+    else hud.notify('Time presets: golden, midday, dusk, night');
     return;
   }
   if (!cheats) {
@@ -332,6 +353,14 @@ hud.on('interact', interact);
 hud.on('service', service);
 hud.on('command', runCommand);
 hud.on('pause', () => keys.clear());
+hud.on('quality', (value) => {
+  const quality = qualities.find(item => item === value);
+  if (quality) applyQuality(quality);
+});
+hud.on('time', (value) => {
+  const time = times.find(item => item === value);
+  if (time) applyTime(time);
+});
 hud.on('layout', (value) => {
   if (value !== 'azerty' && value !== 'qwerty') return;
   layout = value;
@@ -622,7 +651,7 @@ function frame(nowMs: number) {
     updateHUD();
     hudTime = time;
   }
-  renderer.render(scene, camera);
+  graphics.render(delta);
   requestAnimationFrame(frame);
 }
 

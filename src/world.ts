@@ -1,5 +1,5 @@
 import {
-  BackSide, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
+  BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
   ConeGeometry, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2, Group,
   HemisphereLight, IcosahedronGeometry,
   InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
@@ -322,43 +322,10 @@ function addTreeMeshes(trees: Tree[]) {
 
 const fogColor = '#a4bfce'
 
-function skyDome() {
-  const material = new ShaderMaterial({
-    side: BackSide, depthWrite: false,
-    vertexShader: `
-      varying vec3 direction;
-      void main() {
-        direction = position;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      varying vec3 direction;
-      void main() {
-        vec3 ray = normalize(direction);
-        float level = max(0.0, ray.y);
-        vec3 horizon = vec3(.67, .78, .82);
-        vec3 zenith = vec3(.23, .47, .65);
-        vec3 sky = mix(horizon, zenith, smoothstep(0.0, .87, pow(level, .56)));
-        float towardSun = max(0.0, dot(ray, normalize(vec3(-.57, .33, -.75))));
-        sky += vec3(.24, .15, .065) * pow(towardSun, 10.0);
-        sky += vec3(.13, .12, .09) * smoothstep(.994, .9985, towardSun);
-        gl_FragColor = vec4(sky, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  })
-  const mesh = new Mesh(new SphereGeometry(16000, 24, 14), material)
-  mesh.frustumCulled = false
-  mesh.renderOrder = -10
-  return mesh
-}
-
 function waterSurface() {
   const material = new ShaderMaterial({
     side: DoubleSide,
-    uniforms: { time: { value: 0 }, fogTint: { value: new Color(fogColor) } },
+    uniforms: { time: { value: 0 }, fogTint: { value: new Color(fogColor) }, sunDirection: { value: sunOffset.clone().normalize() }, daylight: { value: 1 } },
     vertexShader: `
       varying vec3 worldPos;
       void main() {
@@ -370,6 +337,8 @@ function waterSurface() {
     fragmentShader: `
       uniform float time;
       uniform vec3 fogTint;
+      uniform vec3 sunDirection;
+      uniform float daylight;
       varying vec3 worldPos;
       void main() {
         vec3 eye = cameraPosition - worldPos;
@@ -381,9 +350,9 @@ function waterSurface() {
         float fade = 1.0 - smoothstep(90.0, 2100.0, dist);
         vec3 water = mix(vec3(.026, .18, .24), vec3(.13, .37, .44), edge);
         water += vec3(.074, .13, .119) * (waves * .17 + ripple * .13) * fade;
-        float glint = pow(max(0.0, dot(normalize(vec3(-eye.x, abs(eye.y), -eye.z)), normalize(vec3(-.57, .33, -.75)))), 13.0);
+        float glint = pow(max(0.0, dot(normalize(vec3(-eye.x, abs(eye.y), -eye.z)), sunDirection)), 13.0);
         water += vec3(.13, .095, .045) * glint;
-        water = mix(water, fogTint, 1.0 - exp(-dist * dist * .000000041));
+        water = mix(water * daylight, fogTint, 1.0 - exp(-dist * dist * .000000041));
         gl_FragColor = vec4(water, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -425,6 +394,7 @@ function cloudLayer() {
   geometry.setIndex(indices)
   const material = new ShaderMaterial({
     transparent: true, depthWrite: false, side: DoubleSide,
+    uniforms: { cloudTint: { value: new Color(0xffffff) }, cloudDaylight: { value: 1 } },
     vertexShader: `
       attribute vec2 offset;
       varying vec2 cloudUv;
@@ -443,13 +413,15 @@ function cloudLayer() {
       varying vec2 cloudUv;
       varying float range;
       varying vec3 center;
+      uniform vec3 cloudTint;
+      uniform float cloudDaylight;
       void main() {
         vec2 p = (cloudUv - .5) * 2.0;
         float ripple = sin(p.x * 8.0 + center.x) * cos(p.y * 6.0 + center.z);
         float density = 1.0 - smoothstep(.12, 1.0, length(p) + ripple * .072);
         float opacity = density * .66 * smoothstep(85.0, 245.0, range) * (1.0 - smoothstep(3900.0, 7800.0, range));
         vec3 haze = mix(vec3(.63, .73, .78), vec3(.98, .988, .975), smoothstep(-.8, .70, p.y));
-        gl_FragColor = vec4(haze, opacity);
+        gl_FragColor = vec4(haze * cloudTint * cloudDaylight, opacity);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
@@ -499,17 +471,20 @@ export class World {
   readonly ambientLight = new HemisphereLight('#d9e8ff', '#79765d', 1.25)
   private readonly windsock = new Group()
   private readonly terrainMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 1 })
-  private readonly sky = skyDome()
   private readonly water = waterSurface()
   private readonly clouds = cloudLayer()
   private distantTerrain?: Mesh
   private pendingChunks: Tile[] = []
+  private readonly fog: FogExp2
+  private detail = 1
+  lightLevel = .32
   private lastX = Infinity
   private lastZ = Infinity
 
   constructor(scene: Scene) {
-    scene.fog ??= new FogExp2(fogColor, .00019)
-    scene.add(this.sky, this.water, this.clouds, this.ground, this.landmarks)
+    this.fog = new FogExp2(fogColor, .00019)
+    scene.fog = this.fog
+    scene.add(this.water, this.clouds, this.ground, this.landmarks)
     this.sunlight.position.set(-260, 205, -335)
     this.sunlight.castShadow = true
     this.sunlight.shadow.mapSize.set(2048, 2048)
@@ -521,6 +496,22 @@ export class World {
     this.buildSpecialSites()
     this.batchLandmarks()
     this.update(this.locations.spawn, 0)
+  }
+
+  setAtmosphere(fog: Color, sun: Vector3, tint: Color, lamps: number) {
+    this.fog.color.copy(fog)
+    this.lightLevel = lamps
+    this.water.material.uniforms.fogTint.value.copy(fog)
+    this.water.material.uniforms.sunDirection.value.copy(sun)
+    this.water.material.uniforms.daylight.value = 1 - lamps * .81
+    this.clouds.material.uniforms.cloudTint.value.copy(tint)
+    this.clouds.material.uniforms.cloudDaylight.value = 1 - lamps * .69
+  }
+
+  setGraphicsDetail(detail: number) {
+    if (this.detail === detail) return
+    this.detail = detail
+    this.lastX = Infinity
   }
 
   sample(x: number, z: number) {
@@ -596,7 +587,6 @@ export class World {
   }
 
   update(position: Vector3, elapsed: number) {
-    this.sky.position.copy(position)
     if (this.sunlight.castShadow) {
       this.sunlight.target.position.copy(position)
       this.sunlight.position.copy(position).add(sunOffset)
@@ -627,7 +617,7 @@ export class World {
           const x = tx + dx, z = tz + dz
           const key = `${x}/${z}`
           const distance = Math.max(Math.abs(dx), Math.abs(dz))
-          const near = distance <= innerRadius
+          const near = distance <= (this.detail === 0 ? 2 : innerRadius)
           wanted.add(key)
           if (this.chunks.get(key)?.near !== near) this.pendingChunks.push({ key, x, z, near, distance })
         }
