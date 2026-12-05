@@ -118,7 +118,7 @@ const surfaceFragment = `
   uniform sampler2D depthGrid;
   uniform samplerCube reflectedSky;
   uniform float useReflectedSky;
-  uniform float t, nearPatch, daylight, depthSpan;
+  uniform float t, nearPatch, daylight, depthSpan, waveScale;
   uniform vec3 fogTint, sunDirection, sunlight;
   uniform vec2 waterCenter;
   varying vec3 waterPoint;
@@ -133,6 +133,22 @@ const surfaceFragment = `
     vec2 uv = (where - waterCenter) / depthSpan + .5;
     float depth = mix(22.0, texture2D(depthGrid, uv).r * 42.0 - 7.0,
                       1.0 - smoothstep(.40, .49, max(abs(uv.x - .5), abs(uv.y - .5))));
+    if (waveScale < .8) {
+      vec3 normal = normalize(vec3(-waveSlope.x, 1.0, -waveSlope.y));
+      float fresnel = .0204 + .9796 * pow(1.0 - clamp(abs(dot(view,normal)),0.0,1.0),5.0);
+      float depthMix = 1.0 - exp(-max(0.0,depth) * .11);
+      vec3 water = mix(vec3(.063,.38,.32),vec3(.01,.08,.14),depthMix) * daylight;
+      vec3 reflection = fogTint * .87;
+      if (useReflectedSky > .5) reflection = mix(reflection,
+        textureCube(reflectedSky, reflect(-view,normal)).rgb * .42, .62);
+      float ripple = sin(dot(where,vec2(.45,.24)) + t * 1.6) * (1.0 - smoothstep(140.0,950.0,dist));
+      float foam = (1.0 - smoothstep(.2,2.4,depth)) * smoothstep(-.4,.15,depth)
+        * smoothstep(.35,.8,sin(depth * 2.5 - t * 1.5 + where.x * .11));
+      water = mix(water + ripple * .015 * daylight,reflection,fresnel);
+      water = mix(water, vec3(.75,.85,.82) * daylight, foam * .6);
+      water = mix(water,fogTint,1.0-exp(-dist*dist*.000000041));
+      gl_FragColor = vec4(water,1.0);
+    } else {
     float fade = 1.0 - smoothstep(180.0, 2400.0, dist);
     vec2 ripple = vec2(sin(dot(where, vec2(.43, .69)) + t * 1.7), cos(dot(where, vec2(.79, -.55)) + t * 1.31));
     ripple += vec2(cos(dot(where, vec2(1.8, .91)) + t * 2.6), sin(dot(where, vec2(.87, -1.84)) - t * 2.2)) * .45;
@@ -158,6 +174,7 @@ const surfaceFragment = `
     water = mix(water, vec3(.77,.89,.83) * daylight, foam * .81);
     water = mix(water, fogTint, 1.0 - exp(-dist * dist * .000000041));
     gl_FragColor = vec4(water, 1.0);
+    }
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -168,6 +185,8 @@ export class Ocean {
   private readonly center = new Vector2(Infinity, Infinity);
   private readonly pixels = new Uint8Array(GRID * GRID * 4);
   private readonly depth = new DataTexture(this.pixels, GRID, GRID, RGBAFormat);
+  private readonly nearLow = new PlaneGeometry(1840,1840,48,48).rotateX(-Math.PI / 2);
+  private readonly nearHigh = new PlaneGeometry(1840,1840,112,112).rotateX(-Math.PI / 2);
   private readonly uniforms = {
     t: { value: 0 }, daylight: { value: 1 }, depthSpan: { value: DEPTH_SPAN },
     depthGrid: { value: this.depth }, waterCenter: { value: this.center },
@@ -179,8 +198,7 @@ export class Ocean {
   constructor(private readonly floorAt: (x: number, z: number) => number, private readonly height: number) {
     this.depth.magFilter = this.depth.minFilter = LinearFilter;
     for (const near of [false, true]) {
-      const size = near ? 1840 : 16000, segments = near ? 112 : 1;
-      const geometry = new PlaneGeometry(size, size, segments, segments).rotateX(-Math.PI / 2);
+      const geometry = near ? this.nearHigh : new PlaneGeometry(16000, 16000).rotateX(-Math.PI / 2);
       const material = new ShaderMaterial({
         uniforms: { ...this.uniforms, nearPatch: { value: Number(near) } },
         side: DoubleSide, vertexShader: surfaceVertex, fragmentShader: surfaceFragment,
@@ -222,5 +240,6 @@ export class Ocean {
 
   setDetail(detail: number) {
     this.uniforms.waveScale.value = detail === 0 ? .55 : 1;
+    (this.group.children[1] as Mesh).geometry = detail === 0 ? this.nearLow : this.nearHigh;
   }
 }

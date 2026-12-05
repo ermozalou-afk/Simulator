@@ -160,6 +160,7 @@ export class Graphics {
     this.world.sunlight.castShadow = false;
     this.sizeRenderer();
     this.world.setGraphicsDetail(this.quality === 'low' ? 0 : this.quality === 'medium' ? 1 : 2);
+    this.updateSkyBackground();
     return this.quality;
   }
 
@@ -200,6 +201,7 @@ export class Graphics {
       this.skyCapture.update(this.renderer, this.reflectionScene);
       const next = this.pmrem.fromCubemap(this.skyCube.texture);
       this.world.setSkyReflection(this.skyCube.texture);
+      this.updateSkyBackground();
       this.scene.environment = next.texture;
       this.scene.environmentIntensity = this.time === 'night' ? .34 : .65;
       this.reflection?.dispose();
@@ -207,6 +209,12 @@ export class Graphics {
     } catch (error) {
       console.warn('Sky reflection texture could not be generated', error);
     }
+  }
+
+  private updateSkyBackground() {
+    const cube = this.quality === 'low' ? this.skyCube?.texture : undefined;
+    this.scene.background = cube ?? null;
+    this.sky.visible = !cube;
   }
 
   private configureShadows() {

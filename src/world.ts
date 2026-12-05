@@ -679,10 +679,11 @@ export class World {
     if (tx !== this.lastX || tz !== this.lastZ) {
       this.lastX = tx
       this.lastZ = tz
+      const radius = this.detail === 0 ? 6 : outerRadius
       const wanted = new Set<string>()
       this.pendingChunks = []
-      for (let dz = -outerRadius; dz <= outerRadius; dz++) {
-        for (let dx = -outerRadius; dx <= outerRadius; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        for (let dx = -radius; dx <= radius; dx++) {
           const x = tx + dx, z = tz + dz
           const key = `${x}/${z}`
           const distance = Math.max(Math.abs(dx), Math.abs(dz))
