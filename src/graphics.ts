@@ -78,7 +78,10 @@ export class Graphics {
   private readonly reflectionScene = new Scene();
   private readonly sun = new Vector3();
   private readonly shadowCamera = new PerspectiveCamera(69, 1, .12, 18000);
-  private readonly registered = new Map<Material, Material['onBeforeCompile']>();
+  private readonly registered = new Map<Material, {
+    compile: Material['onBeforeCompile'];
+    cacheKey: Material['customProgramCacheKey'];
+  }>();
   private csm?: CSM;
   private composer?: EffectComposer;
   private reflection?: WebGLRenderTarget;
@@ -239,8 +242,11 @@ export class Graphics {
       for (const material of materials) {
         if (this.registered.has(material)) continue;
         const previous = material.onBeforeCompile;
-        this.registered.set(material, previous);
+        const previousCacheKey = material.customProgramCacheKey;
+        const programKey = material.customProgramCacheKey();
+        this.registered.set(material, { compile: previous, cacheKey: previousCacheKey });
         csm.setupMaterial(material);
+        material.customProgramCacheKey = () => programKey + '|alder-csm:' + csm.cascades;
         const shadowHook = material.onBeforeCompile;
         material.onBeforeCompile = function (shader, renderer) {
           previous.call(this, shader, renderer);
@@ -282,8 +288,9 @@ export class Graphics {
     this.csm.remove();
     this.csm.dispose();
     for (const light of lights) light.shadow.dispose();
-    for (const [material, hook] of this.registered) {
-      material.onBeforeCompile = hook;
+    for (const [material, { compile, cacheKey }] of this.registered) {
+      material.onBeforeCompile = compile;
+      material.customProgramCacheKey = cacheKey;
       material.needsUpdate = true;
     }
     this.registered.clear();
