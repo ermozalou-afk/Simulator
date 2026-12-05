@@ -1,7 +1,7 @@
 import {
-  ACESFilmicToneMapping, Color, MathUtils, Mesh,
+  ACESFilmicToneMapping, Color, CubeCamera, HalfFloatType, MathUtils, Mesh,
   PCFSoftShadowMap, PerspectiveCamera, PMREMGenerator, Scene, SRGBColorSpace,
-  Vector2, Vector3, type Material, type WebGLRenderer, type WebGLRenderTarget,
+  Vector2, Vector3, WebGLCubeRenderTarget, type Material, type WebGLRenderer, type WebGLRenderTarget,
 } from 'three';
 import { CSM } from 'three/addons/csm/CSM.js';
 import { Sky } from 'three/addons/objects/Sky.js';
@@ -82,6 +82,8 @@ export class Graphics {
   private csm?: CSM;
   private composer?: EffectComposer;
   private reflection?: WebGLRenderTarget;
+  private skyCube?: WebGLCubeRenderTarget;
+  private skyCapture?: CubeCamera;
   private pmrem?: PMREMGenerator;
   private width = 1;
   private height = 1;
@@ -102,6 +104,16 @@ export class Graphics {
     this.sky.renderOrder = -20;
     this.sky.material.depthWrite = false;
     this.reflectionSky.scale.setScalar(45);
+    for (const sky of [this.sky, this.reflectionSky]) {
+      sky.material.uniforms.nightBlend = { value: 0 };
+      sky.material.fragmentShader = 'uniform float nightBlend;\n' + sky.material.fragmentShader.replace(
+        '#include <tonemapping_fragment>', `
+          vec3 moonlight = mix(vec3(.015,.020,.041), vec3(.005,.010,.030),
+            smoothstep(.02,.78,normalize(vWorldPosition - cameraPosition).y));
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, moonlight, nightBlend);
+          #include <tonemapping_fragment>
+        `);
+    }
     this.reflectionScene.add(this.reflectionSky);
     scene.add(this.sky);
   }
@@ -160,6 +172,7 @@ export class Graphics {
       uniforms.rayleigh.value = profile.rayleigh;
       uniforms.mieCoefficient.value = profile.mie;
       uniforms.mieDirectionalG.value = .78;
+      uniforms.nightBlend.value = time === 'night' ? .92 : 0;
     }
     const direction = this.sun.y < .12 ? new Vector3(this.sun.x, .14, this.sun.z).normalize() : this.sun;
     this.world.sunlight.position.copy(direction).multiplyScalar(600);
@@ -179,7 +192,11 @@ export class Graphics {
     if (!this.renderer.extensions.has('EXT_color_buffer_float')) return;
     try {
       this.pmrem ??= new PMREMGenerator(this.renderer);
-      const next = this.pmrem.fromScene(this.reflectionScene, .045, .1, 100);
+      this.skyCube ??= new WebGLCubeRenderTarget(128, { type: HalfFloatType });
+      this.skyCapture ??= new CubeCamera(.1, 100, this.skyCube);
+      this.skyCapture.update(this.renderer, this.reflectionScene);
+      const next = this.pmrem.fromCubemap(this.skyCube.texture);
+      this.world.setSkyReflection(this.skyCube.texture);
       this.scene.environment = next.texture;
       this.scene.environmentIntensity = this.time === 'night' ? .34 : .65;
       this.reflection?.dispose();

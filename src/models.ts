@@ -270,6 +270,8 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
   const positionLights: MeshStandardMaterial[] = [];
   const bladeFinish = propMaterial.clone();
   bladeFinish.transparent = true;
+  const tipFinish = bladeFinish.clone();
+  tipFinish.color.set(0xe4c087);
   const discFinish = new ShaderMaterial({
     transparent: true, depthWrite: false, side: DoubleSide,
     uniforms: { opacity: { value: 0 } },
@@ -286,7 +288,7 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
       void main() {
         float radius = length((discUv - .5) * 2.0);
         float falloff = smoothstep(.08,.27,radius) * (1.0-smoothstep(.88,1.0,radius));
-        float blur = .66 + .11 * cos(radius * 40.0) + .13 * smoothstep(.78,.93,radius);
+        float blur = .58 + .035 * cos(radius * 40.0) + .17 * smoothstep(.79,.96,radius);
         gl_FragColor = vec4(vec3(.25,.28,.31) + vec3(.16,.12,.04) * smoothstep(.83,.96,radius), falloff * opacity * blur);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -461,7 +463,7 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
       vane.rotation.z = blade * 2 * Math.PI / blades;
       bladesGroup.add(vane);
       ellipsoid(vane, bladeFinish, [0, size * .51, 0], [size * .095, size * .52, size * .038]).rotation.z = -.13;
-      ellipsoid(vane, bladeFinish, [.058 * size, size * .95, 0], [size * .060, size * .102, size * .026]);
+      ellipsoid(vane, tipFinish, [.058 * size, size * .95, 0], [size * .060, size * .102, size * .026]);
     }
   }
   function addEngine(x: number, y: number, z: number, radius: number, jet: boolean) {
@@ -564,8 +566,8 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
       for (const [index, prop] of props.entries()) prop.rotation.z = propAngle * (index % 2 === 0 ? 1 : -1);
       for (const wheel of wheels) wheel.rotation.x = wheelAngle;
       const fade = MathUtils.smoothstep(throttle * .9 + speed / 220, .46, .78);
-      discFinish.uniforms.opacity.value = fade * .56;
-      bladeFinish.opacity = 1 - fade;
+      discFinish.uniforms.opacity.value = fade * .33;
+      bladeFinish.opacity = tipFinish.opacity = 1 - fade;
       for (const disc of propDiscs) disc.visible = fade > .01;
       for (const blade of propBlades) blade.visible = fade < .99;
       const smoothing = 1 - Math.exp(-elapsed * 17);

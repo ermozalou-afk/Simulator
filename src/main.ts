@@ -1,13 +1,14 @@
 import {
   Color, MathUtils, PerspectiveCamera, Quaternion, Scene, Vector3, WebGLRenderer,
 } from 'three';
-import { Aircraft, aircraftSpecs } from './flight';
+import { Aircraft, aircraftSpecs, type FlightControls } from './flight';
 import { Person, SurfaceVehicle } from './ground';
 import { HUD } from './hud';
 import { configureModelTextures, makeAircraftVisual, makeBoatVisual, makeCarVisual, makeHumanVisual } from './models';
 import { crossesBox, World } from './world';
 import { bindings, lerpAngle, readPreference, savePreference } from './controls';
 import { TextureLibrary } from './textures';
+import { FlightEffects } from './effects';
 import { Graphics, qualities, times, timeNames, type Quality, type TimeOfDay } from './graphics';
 import { TrainingRange } from './training';
 import './styles.css';
@@ -26,7 +27,8 @@ const textures = new TextureLibrary(renderer.capabilities.getMaxAnisotropy());
 configureModelTextures(textures);
 const world = new World(scene, textures);
 const graphics = new Graphics(renderer, scene, camera, world);
-let timeOfDay = readPreference('time', times, 'golden');
+const effects = new FlightEffects(scene);
+const timeOfDay = readPreference('time', times, 'golden');
 const training = new TrainingRange(scene);
 const cameraNames = ['Chase', 'Cockpit', 'Cinematic'] as const;
 const fixedStep = 1 / 120;
@@ -34,6 +36,13 @@ const keys = new Set<string>();
 const up = new Vector3(0, 1, 0);
 const forward = new Vector3(0, 0, -1);
 const rotation = new Quaternion();
+const effectRotation = new Quaternion();
+const flightInput: FlightControls = { pitch: 0, roll: 0, yaw: 0, throttle: 0, brake: false };
+function clearFlightInput() {
+  keys.clear();
+  flightInput.pitch = flightInput.roll = flightInput.yaw = flightInput.throttle = 0;
+  flightInput.brake = false;
+}
 const cameraPosition = new Vector3();
 const cameraTarget = new Vector3();
 const easedTarget = new Vector3();
@@ -55,11 +64,11 @@ const planeStarts = [
   { key: 'summit', x: -66, z: 455, heading: 0 },
   { key: 'vela', x: -86, z: 445, heading: 0 },
   { key: 'strait', x: -795, z: 146, heading: Math.PI / 2 },
-  { key: 'tern', x: 1763, z: 817, heading: 0 },
+  { key: 'tern', x: 1766, z: 805, heading: 0 },
   { key: 'kestrel', x: 1778, z: 854, heading: 0 },
   { key: 'peregrine', x: 1760, z: 854, heading: 0 },
-  { key: 'osprey', x: 1735, z: 854, heading: 0 },
-  { key: 'atlas', x: 1730, z: 817, heading: 0 },
+  { key: 'osprey', x: 1757, z: 884, heading: 0 },
+  { key: 'atlas', x: 1762, z: 925, heading: 0 },
 ] as const;
 
 const fleet = planeStarts.map((start) => {
@@ -211,7 +220,7 @@ function interact() {
     hud.notify(seatName(seat) + ' · controls active');
   }
   cameraSnap = true;
-  keys.clear();
+  clearFlightInput();
 }
 
 function serviceAction() {
@@ -275,24 +284,25 @@ function reset() {
   boat.repair();
   carriedCar = null;
   training.reset();
+  effects.clear();
   person.teleport(world.locations.spawn.clone(), 0);
   person.heal();
   lookYaw = -0.75;
   lookTilt = 0.18;
   progress = 'walking';
   cameraSnap = true;
-  keys.clear();
+  clearFlightInput();
 }
 
 function applyQuality(requested: Quality) {
   const effective = graphics.setQuality(requested);
+  effects.setDetail(effective === 'low' ? 0 : effective === 'medium' ? 1 : 2);
   hud.updateSetting('quality', effective);
   savePreference('quality', effective);
   if (effective !== requested) hud.notify('Using Low graphics on this device.');
 }
 
 function applyTime(time: TimeOfDay) {
-  timeOfDay = time;
   hud.updateSetting('time', time);
   savePreference('time', time);
   graphics.setTime(time);
@@ -342,6 +352,7 @@ function runCommand(input?: string) {
       progress = aircraft.grounded ? 'boarded' : 'airborne';
     } else if (seat) seat.vehicle.reset(point, seat.vehicle.yaw);
     else person.teleport(point);
+    effects.clear();
     cameraSnap = true;
     hud.notify('Teleported');
     return;
@@ -355,7 +366,7 @@ hud.on('camera', cycleCamera);
 hud.on('interact', interact);
 hud.on('service', service);
 hud.on('command', runCommand);
-hud.on('pause', () => keys.clear());
+hud.on('pause', clearFlightInput);
 hud.on('quality', (value) => {
   const quality = qualities.find(item => item === value);
   if (quality) applyQuality(quality);
@@ -367,7 +378,7 @@ hud.on('time', (value) => {
 hud.on('layout', (value) => {
   if (value !== 'azerty' && value !== 'qwerty') return;
   layout = value;
-  keys.clear();
+  clearFlightInput();
   savePreference('layout', value);
   hud.setLayout(value);
 });
@@ -478,18 +489,23 @@ function fixedUpdate(dt: number) {
   if (down(map.rounds)) fireTraining('round');
   if (seat?.kind === 'plane') {
     const aircraft = seat.plane.aircraft;
-    aircraft.step(dt, {
-      pitch: axis(['s'], [map.forward]),
-      roll: axis([map.left], ['d']),
-      yaw: axis([map.rudderLeft], ['r']),
-      throttle: axis(['ShiftLeft', 'ShiftRight'], ['ControlLeft', 'ControlRight']),
-      brake: down(' '),
-    }, surface);
+    flightInput.pitch = axis(['s'], [map.forward]);
+    flightInput.roll = axis([map.left], ['d']);
+    flightInput.yaw = axis([map.rudderLeft], ['r']);
+    flightInput.throttle = axis(['ShiftLeft', 'ShiftRight'], ['ControlLeft', 'ControlRight']);
+    flightInput.brake = down(' ');
+    const wasAirborne = !aircraft.grounded;
+    const landingSpeed = aircraft.airspeed;
+    aircraft.step(dt, flightInput, surface);
     const obstacle = aircraft.crashed ? undefined : aircraftObstacle(aircraft);
     if (obstacle) {
       aircraft.position.copy(aircraft.previousPosition);
       aircraft.crash();
       aircraft.syncOrientation();
+    }
+    if (wasAirborne && aircraft.grounded && !aircraft.crashed && landingSpeed > 12
+      && !surface(aircraft.position.x, aircraft.position.z).water) {
+      effects.touchdown(aircraft.position, aircraft.spec.gearHeight);
     }
     if (!aircraft.grounded && progress === 'boarded') progress = 'airborne';
     if (aircraft.grounded && progress === 'airborne' && !aircraft.crashed) {
@@ -572,7 +588,11 @@ function updateVisuals(alpha: number, frameTime: number) {
     visual.group.position.lerpVectors(aircraft.previousPosition, aircraft.position, alpha);
     visual.group.quaternion.slerpQuaternions(aircraft.previousRotation, aircraft.rotation, alpha);
     visual.setCockpitView(seat?.kind === 'plane' && seat.plane === item && cameraIndex === 1);
-    visual.animate(aircraft.airspeed, aircraft.throttle, elapsed);
+    const input = seat?.kind === 'plane' && seat.plane === item ? flightInput : undefined;
+    visual.animate(aircraft.airspeed, aircraft.throttle, elapsed + alpha * fixedStep, {
+      pitchInput: input?.pitch ?? 0, rollInput: input?.roll ?? 0, yawInput: input?.yaw ?? 0,
+      pitch: aircraft.pitch, altitude: aircraft.position.y, gear: aircraft.gearExtension, lamps: world.lightLevel,
+    });
   }
   carVisual.position.lerpVectors(car.previousPosition, car.position, alpha);
   carVisual.rotation.y = lerpAngle(car.previousYaw, car.yaw, alpha);
@@ -638,6 +658,25 @@ function updateVisuals(alpha: number, frameTime: number) {
   cameraSnap = false;
 }
 
+function updateEffects(delta: number) {
+  if (seat?.kind === 'plane') {
+    const { aircraft, visual } = seat.plane;
+    const contact = surface(aircraft.position.x, aircraft.position.z);
+    const waterHeight = aircraft.grounded && contact.water && aircraft.spec.waterCapable ? contact.height : undefined;
+    effects.update(delta, aircraft.crashed ? undefined : {
+      position: visual.group.position, rotation: visual.group.quaternion, speed: aircraft.airspeed,
+      waterHeight, airborne: !aircraft.grounded, g: aircraft.loadFactor, span: aircraft.spec.span,
+      throttle: aircraft.throttle, exhausts: visual.exhausts,
+    }, camera.position);
+  } else if (seat?.kind === 'boat') {
+    effects.update(delta, {
+      position: boatVisual.position, rotation: effectRotation.setFromAxisAngle(up, boatVisual.rotation.y),
+      speed: boat.speed, waterHeight: surface(boat.position.x, boat.position.z).height,
+      airborne: false, g: 1, span: 0, throttle: 0, exhausts: [],
+    }, camera.position);
+  } else effects.update(delta, undefined, camera.position);
+}
+
 function frame(nowMs: number) {
   const time = nowMs / 1000;
   const delta = Math.min(0.1, Math.max(time - previousTime, 0));
@@ -654,6 +693,7 @@ function frame(nowMs: number) {
     updateHUD();
     hudTime = time;
   }
+  if (!hud.paused) updateEffects(delta);
   graphics.render(delta);
   requestAnimationFrame(frame);
 }

@@ -1,5 +1,5 @@
 import {
-  Color, DataTexture, DoubleSide, Group, LinearFilter, Mesh, PlaneGeometry, RGBAFormat,
+  Color, CubeTexture, DataTexture, DoubleSide, Group, LinearFilter, Mesh, PlaneGeometry, RGBAFormat,
   ShaderMaterial, Texture, Vector2, Vector3, type MeshStandardMaterial,
 } from 'three';
 import type { TextureLibrary } from './textures';
@@ -116,6 +116,8 @@ const surfaceVertex = `
 
 const surfaceFragment = `
   uniform sampler2D depthGrid;
+  uniform samplerCube reflectedSky;
+  uniform float useReflectedSky;
   uniform float t, nearPatch, daylight, depthSpan;
   uniform vec3 fogTint, sunDirection, sunlight;
   uniform vec2 waterCenter;
@@ -141,6 +143,12 @@ const surfaceFragment = `
     float absorb = 1.0 - exp(-max(0.0, depth) * .11);
     vec3 water = mix(vec3(.055,.37,.31), vec3(.010,.068,.122), absorb) * daylight;
     vec3 reflection = mix(fogTint * .87, vec3(.24,.43,.62) * daylight, .54);
+    if (useReflectedSky > .5) {
+      vec3 reflected = reflect(-view, normal);
+      reflected.y = max(.015, reflected.y);
+      vec3 litSky = textureCube(reflectedSky, reflected).rgb;
+      reflection = mix(reflection, litSky * .42, .69);
+    }
     water = mix(water, reflection, fresnel);
     float glitter = max(0.0, dot(reflect(-sunDirection, normal), view));
     water += sunlight * (pow(glitter, 44.0) * .18 + pow(glitter, 176.0) * 1.2) * daylight;
@@ -163,6 +171,7 @@ export class Ocean {
   private readonly uniforms = {
     t: { value: 0 }, daylight: { value: 1 }, depthSpan: { value: DEPTH_SPAN },
     depthGrid: { value: this.depth }, waterCenter: { value: this.center },
+    reflectedSky: { value: new CubeTexture() }, useReflectedSky: { value: 0 },
     fogTint: { value: new Color('#a4bfce') }, sunlight: { value: new Color(0xffffff) },
     sunDirection: { value: new Vector3(-.57, .33, -.75).normalize() }, waveScale: { value: 1 },
   };
@@ -204,6 +213,11 @@ export class Ocean {
     this.uniforms.sunDirection.value.copy(sun);
     this.uniforms.sunlight.value.copy(light);
     this.uniforms.daylight.value = 1 - lamps * .81;
+  }
+
+  setSkyReflection(sky: CubeTexture) {
+    this.uniforms.reflectedSky.value = sky;
+    this.uniforms.useReflectedSky.value = 1;
   }
 
   setDetail(detail: number) {

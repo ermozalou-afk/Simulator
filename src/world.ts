@@ -1,6 +1,6 @@
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
-  ConeGeometry, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2, Group,
+  ConeGeometry, CubeTexture, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2, Group,
   HemisphereLight, IcosahedronGeometry, MeshDepthMaterial, RGBADepthPacking,
   InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
   PlaneGeometry, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace, Vector2, Vector3,
@@ -8,6 +8,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { detailTerrain, Ocean, type TerrainLighting } from './scenery'
 import { touchdownMark, type TextureLibrary } from './textures'
+import { AirfieldLights } from './airfield-lights'
 
 const sunOffset = new Vector3(-260, 205, -335)
 const seaLevel = -3
@@ -481,6 +482,7 @@ export class World {
 
   private readonly ground = new Group()
   private readonly landmarks = new Group()
+  private readonly lamps = new AirfieldLights()
   private readonly chunks = new Map<string, TerrainChunk>()
   private readonly colliders: Collider[] = []
   private readonly treeData = new Map<string, Tree[]>()
@@ -508,7 +510,7 @@ export class World {
   constructor(scene: Scene, private readonly textures?: TextureLibrary) {
     this.fog = new FogExp2(fogColor, .00019)
     scene.fog = this.fog
-    scene.add(this.ocean.group, this.clouds, this.ground, this.landmarks)
+    scene.add(this.ocean.group, this.clouds, this.ground, this.landmarks, this.lamps.group)
     this.applyMaterials()
     this.sunlight.position.set(-260, 205, -335)
     this.sunlight.castShadow = true
@@ -519,6 +521,7 @@ export class World {
     this.buildAirfield()
     this.buildTown()
     this.buildSpecialSites()
+    this.lamps.finishStreets()
     this.batchLandmarks()
     this.update(this.locations.spawn, 0)
   }
@@ -554,6 +557,7 @@ export class World {
   setAtmosphere(fog: Color, sun: Vector3, tint: Color, lamps: number) {
     this.fog.color.copy(fog)
     this.lightLevel = lamps
+    this.lamps.setTime(lamps)
     this.ocean.setAtmosphere(fog, sun, tint, lamps)
     this.windowLight.value = lamps
     const projection = 580 / Math.max(sun.y, .23)
@@ -562,6 +566,10 @@ export class World {
     this.clouds.material.uniforms.cloudSun.value.copy(sun)
     this.clouds.material.uniforms.cloudTint.value.copy(tint)
     this.clouds.material.uniforms.cloudDaylight.value = 1 - lamps * .69
+  }
+
+  setSkyReflection(sky: CubeTexture) {
+    this.ocean.setSkyReflection(sky)
   }
 
   setGraphicsDetail(detail: number) {
@@ -653,6 +661,7 @@ export class World {
     this.windsock.rotation.y = Math.atan2(-this.windDirection.z, this.windDirection.x) + Math.sin(elapsed * 1.9) * .16
     this.windsock.rotation.z = -.16 + Math.sin(elapsed * 3.2) * .07
     windTime.value = elapsed
+    this.lamps.update(position, elapsed)
     this.ocean.update(position, elapsed)
     this.clouds.material.uniforms.cloudTime.value = elapsed
     this.clouds.position.x = elapsed * this.windDirection.x * 2.2 + Math.round(position.x / 9000) * 9000
@@ -805,7 +814,13 @@ export class World {
   }
 
   private flat(x: number, y: number, z: number, width: number, depth: number, material: MeshStandardMaterial | MeshBasicMaterial) {
-    const plane = new Mesh(new PlaneGeometry(width, depth), material)
+    const geometry = new PlaneGeometry(width, depth)
+    if (material === asphalt || material === apronMaterial) {
+      const uv = geometry.getAttribute('uv')
+      const repeat = material === asphalt ? 6 : 12
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * width / repeat, uv.getY(i) * depth / repeat)
+    }
+    const plane = new Mesh(geometry, material)
     plane.rotation.x = -Math.PI / 2
     plane.position.set(x, y, z)
     plane.receiveShadow = true
@@ -861,6 +876,7 @@ export class World {
   }
 
   private runway(x: number, y: number, z: number, length: number, width: number, labels = true) {
+    this.lamps.addRunway(x, y, z, length, width)
     this.flat(x, y + .028, z, width, length, asphalt)
     for (const side of [-1, 1]) {
       this.flat(x + side * (width / 2 - 1.2), y + .047, z, .24, length - 10, marking)
@@ -960,6 +976,8 @@ export class World {
   private buildTown() {
     this.flat(-273, 2.02, 145, 213, 11, asphalt)
     this.flat(-253, 2.022, 145, 10, 168, asphalt)
+    for (let x = -368; x < -172; x += 21) this.lamps.addStreet(x, 2, 152)
+    for (let z = 66; z < 224; z += 22) this.lamps.addStreet(-260, 2, z)
     const brick = new MeshStandardMaterial({ color: '#935e4b', roughness: 1 })
     const plaster = new MeshStandardMaterial({ color: '#b3ad94', roughness: .98 })
     this.textures?.apply(brick, 'brick', .72)
@@ -986,7 +1004,7 @@ export class World {
   private buildSpecialSites() {
     const military = this.locations.military
     this.runway(military.x, military.y, military.z, 900, 32, false)
-    this.flat(military.x - 53, military.y + .025, military.z + 160, 98, 90, apronMaterial)
+    this.flat(military.x - 53, military.y + .025, military.z + 182, 98, 148, apronMaterial)
     this.building(military.x - 81, military.y, military.z + 160, 42, 42, 13, trim)
     this.sign('NORTH BASE', military.x - 81, military.y + 10, military.z + 181.05, 16, 2.8, 0)
     const lab = this.locations.lab
@@ -1018,5 +1036,6 @@ export class World {
     this.box(marina.x - 20, seaLevel + .70, marina.z + 14, 5, .42, 15, oakWood, 'air')
     for (let i = -3; i <= 3; i++) this.box(marina.x + 6 * i, seaLevel + .32, marina.z + 8, .34, 3.5, .34, oakWood, 'air')
     this.sign('MARINA', marina.x + 17, seaLevel + 2.2, marina.z + 8, 5, 1.12, 0)
+    for (const x of [-773, -758, -741]) this.lamps.addStreet(x, seaLevel + .94, 122)
   }
 }

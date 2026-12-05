@@ -2,7 +2,7 @@
 
 A 3D browser simulator with a civilian airstrip, an explorable coastal region, and aircraft that respond to thrust, lift, drag, gravity, and individual part condition.
 
-Version 0.1.0 was implemented by Codex.
+Versions 0.1.0 and 0.2.0 were implemented by Codex.
 
 ## Run locally
 
@@ -15,7 +15,9 @@ npm run dev
 
 Open the URL Vite prints. Use `npm run build` for the static production build in `dist/`.
 
-## Fly the Alder with AZERTY
+## Fly the Alder
+
+The default layout is AZERTY. Switch to QWERTY in **Controls** or **Pause**. The in-game key labels follow the selected layout.
 
 1. Select **Start flight**. Approach the nearby parked Alder 120 and press **E** to board.
 2. Hold **Shift** to increase throttle. Use **A/R** or **Q/D** to steer during the ground roll. Hold **S** to raise the nose and release it once you are climbing.
@@ -40,3 +42,10 @@ Open the URL Vite prints. Use `npm run build` for the static production build in
 The marina has a car and a boat. Operate them with **Z/S**, **Q/D**, and **Space**. Use **M** to locate the civilian service hangar, hospital, marina, north airbase, and research site.
 
 The flight and surface simulations use a fixed 120 Hz update. Rendering interpolates between simulation states.
+
+
+## Graphics and time of day
+
+Open **Pause** to select Low, Medium, High, or Ultra and choose Golden Hour, Midday, Dusk, or Night. Use `/time golden`, `/time midday`, `/time dusk`, or `/time night` from the console. Medium is the default.
+
+Aircraft with retractable gear stow it automatically after climbing and deploy it on descent. Aircraft can collide with trees, buildings, and parked vehicles. With cheats enabled, aircraft teleportation above the surface starts in trimmed flight.
