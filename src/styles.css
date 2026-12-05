@@ -1,7 +1,5 @@
-@import url('https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=IBM+Plex+Mono:wght@400;500;600&family=Instrument+Sans:wght@400;500;600;700&display=swap');
-
 :root {
-  font-family: "Instrument Sans", sans-serif;
+  font-family: system-ui, sans-serif;
   color: #f5f4e9;
   background: #111c1b;
   color-scheme: dark;
@@ -11,9 +9,9 @@
   --dark: #17231b;
   --glass: rgba(15, 27, 24, .86);
   --line: rgba(205, 222, 209, .28);
-  --mono: "IBM Plex Mono", monospace;
+  --mono: ui-monospace, monospace;
   --edge: clamp(16px, 3.2vw, 46px);
-  --condensed: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --condensed: "Arial Narrow", "Liberation Sans Narrow", sans-serif;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -209,7 +207,7 @@ kbd {
 }
 .panel-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 16px; }
 .panel h2 { font: 700 2.5rem/.95 var(--condensed); margin: 4px 0 0; }
-.panel h3 { font: 600 1rem/1.25 "Instrument Sans", sans-serif; color: var(--accent); margin: 0 0 9px; }
+.panel h3 { font: 600 1rem/1.25 system-ui, sans-serif; color: var(--accent); margin: 0 0 9px; }
 .close-button { display: grid; place-items: center; width: 31px; height: 31px; border-radius: 6px; border: 1px solid var(--line); background: transparent; font-size: 1.2rem; }
 .close-button:hover { background: #385041; }
 .help-columns { display: grid; grid-template-columns: 1fr 1.1fr; gap: 19px; }
@@ -260,3 +258,6 @@ kbd {
   .flight-indicators { padding: 7px 10px; }
   .speed-stat strong { font-size: 3rem; }
 }
+
+.setting { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem 0; font-size: .9rem; }
+.setting select { font: inherit; color: inherit; background: #27392e; border: 1px solid #718478; border-radius: 4px; padding: .35rem .45rem; }

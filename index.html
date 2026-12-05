@@ -38,7 +38,7 @@
         </header>
 
         <div class="compass" aria-label="Compass heading">
-          <div class="compass-ruler" aria-hidden="true"></div>
+          <div id="compass-ruler" class="compass-ruler" aria-hidden="true"></div>
           <div class="compass-center"><span id="direction-label">N</span> <b id="heading-label">000°</b></div>
         </div>
 
@@ -73,12 +73,13 @@
       </section>
 
       <section class="panel help-panel" id="help-panel" role="dialog" aria-modal="false" aria-labelledby="help-title" hidden>
-        <div class="panel-header"><div><p class="caption">Pilot reference</p><h2 id="help-title">AZERTY controls</h2></div><button class="close-button" data-ui="help" aria-label="Close controls">×</button></div>
+        <div class="panel-header"><div><p class="caption">Pilot reference</p><h2 id="help-title">Controls</h2></div><button class="close-button" data-ui="help" aria-label="Close controls">×</button></div>
+        <label class="setting">Keyboard layout <select data-setting="layout"><option value="azerty">AZERTY</option><option value="qwerty">QWERTY</option></select></label>
         <div class="help-columns">
           <div>
             <h3>On foot</h3>
             <dl class="key-list">
-              <div><dt>Move</dt><dd><kbd>Z</kbd> <kbd>Q</kbd> <kbd>S</kbd> <kbd>D</kbd></dd></div>
+              <div><dt>Move</dt><dd><kbd data-bind="forward">Z</kbd> <kbd data-bind="left">Q</kbd> <kbd>S</kbd> <kbd>D</kbd></dd></div>
               <div><dt>Look</dt><dd>Drag / Arrow keys</dd></div>
               <div><dt>Sprint</dt><dd><kbd>Shift</kbd></dd></div>
               <div><dt>Board / exit</dt><dd><kbd>E</kbd></dd></div>
@@ -88,12 +89,12 @@
           <div>
             <h3>In flight</h3>
             <dl class="key-list">
-              <div><dt>Pitch down / up</dt><dd><kbd>Z</kbd> <kbd>S</kbd></dd></div>
-              <div><dt>Bank left / right</dt><dd><kbd>Q</kbd> <kbd>D</kbd></dd></div>
-              <div><dt>Rudder / taxi</dt><dd><kbd>A</kbd> <kbd>R</kbd></dd></div>
+              <div><dt>Pitch down / up</dt><dd><kbd data-bind="forward">Z</kbd> <kbd>S</kbd></dd></div>
+              <div><dt>Bank left / right</dt><dd><kbd data-bind="left">Q</kbd> <kbd>D</kbd></dd></div>
+              <div><dt>Rudder / taxi</dt><dd><kbd data-bind="rudderLeft">A</kbd> <kbd>R</kbd></dd></div>
               <div><dt>Throttle up / down</dt><dd><kbd>Shift</kbd> <kbd>Ctrl</kbd></dd></div>
               <div><dt>Wheel brake</dt><dd><kbd>Space</kbd></dd></div>
-              <div><dt>Training rounds / rocket</dt><dd><kbd>W</kbd> <kbd>X</kbd></dd></div>
+              <div><dt>Training rounds / rocket</dt><dd><kbd data-bind="rounds">W</kbd> <kbd>X</kbd></dd></div>
             </dl>
           </div>
         </div>
@@ -110,6 +111,7 @@
       <section class="panel pause-panel" id="pause-panel" role="dialog" aria-modal="true" aria-labelledby="pause-title" hidden>
         <div class="panel-header"><div><p class="caption">Simulator</p><h2 id="pause-title">Paused</h2></div></div>
         <div class="dialog-actions">
+          <label class="setting">Keyboard layout <select data-setting="layout"><option value="azerty">AZERTY</option><option value="qwerty">QWERTY</option></select></label>
           <button class="primary-button" type="button" data-ui="pause">Resume</button>
           <button class="secondary-button" type="button" data-action="restart">Restart at the airfield</button>
         </div>

@@ -198,6 +198,71 @@ export class Aircraft {
     this.syncOrientation();
   }
 
+  teleport(point: Vector3, surface: FlightSurface): string | undefined {
+    const contact = surface(point.x, point.z);
+    const rideHeight = contact.height + this.spec.gearHeight;
+    const airborne = point.y > rideHeight + 1;
+    if (this.crashed) return 'Recover the aircraft before teleporting.';
+    if (!airborne && contact.water && !this.spec.waterCapable) return 'This aircraft cannot park on water.';
+    const trim = airborne ? this.cruiseTrim(point.y) : { speed: 0, pitch: 0, throttle: 0 };
+    if (!trim) return 'This aircraft cannot sustain level flight at that altitude.';
+    this.position.copy(point);
+    if (!airborne) this.position.y = rideHeight;
+    this.velocity.set(-Math.sin(this.yaw) * trim.speed, 0, -Math.cos(this.yaw) * trim.speed);
+    this.pitch = trim.pitch;
+    this.roll = 0;
+    this.throttle = trim.throttle;
+    this.grounded = !airborne;
+    this.stalled = false;
+    this.loadFactor = 1;
+    this.syncOrientation();
+  }
+
+  private propulsion(speed: number) {
+    const boost = (this.fuel === 'experimental' ? 1.35 : 1) * (this.upgradedEngine ? 1.5 : 1);
+    const experimental = this.fuel === 'experimental' && this.upgradedEngine;
+    const cruise = this.spec.cruiseKnots / KNOTS_PER_METER_PER_SECOND;
+    const thrustDrop = speed / (cruise * (experimental ? 9 : 1));
+    return {
+      dragDivisor: experimental ? 35 : 1,
+      thrust: this.spec.maxThrust * boost * this.parts.engine / (1 + 0.65 * thrustDrop ** 2),
+    };
+  }
+
+  private cruiseTrim(altitude: number) {
+    const { spec, parts } = this;
+    const density = SEA_LEVEL_DENSITY * Math.exp(-Math.max(0, altitude) / 8500);
+    const wingIntegrity = (parts.leftWing + parts.rightWing) / 2;
+    const cruise = spec.cruiseKnots / KNOTS_PER_METER_PER_SECOND;
+    const minimum = 1.12 * spec.stallKnots / KNOTS_PER_METER_PER_SECOND;
+    const maximum = this.speedLimit * .95;
+    if (minimum > maximum || parts.engine <= 0 || wingIntegrity <= 0) return undefined;
+    const candidates = Array.from({ length: 65 }, (_, i) => minimum + (maximum - minimum) * i / 64);
+    candidates.push(clamp(cruise, minimum, maximum));
+    candidates.sort((a, b) => Math.abs(a - cruise) - Math.abs(b - cruise));
+
+    for (const speed of candidates) {
+      const areaPressure = .5 * density * speed ** 2 * spec.wingArea;
+      const propulsion = this.propulsion(speed);
+      const dragAt = (pitch: number) =>
+        areaPressure * (spec.dragCoefficient + .044 * liftCoefficient(pitch) ** 2) / propulsion.dragDivisor;
+      const liftAt = (pitch: number) =>
+        areaPressure * liftCoefficient(pitch) * wingIntegrity + dragAt(pitch) * Math.tan(pitch);
+      const weight = spec.mass * GRAVITY;
+      let low = -LIFT_BASE / LIFT_SLOPE, high = .14;
+      if (liftAt(high) < weight) continue;
+      for (let iteration = 0; iteration < 22; iteration++) {
+        const middle = (low + high) / 2;
+        if (liftAt(middle) < weight) low = middle;
+        else high = middle;
+      }
+      const pitch = (low + high) / 2;
+      const throttle = dragAt(pitch) / (Math.cos(pitch) * propulsion.thrust);
+      if (throttle <= 1) return { speed, pitch, throttle };
+    }
+    return undefined;
+  }
+
   syncOrientation() {
     this.updateRotation();
     this.previousRotation.copy(this.rotation);
@@ -235,14 +300,10 @@ export class Aircraft {
     const inducedDrag = 0.044 * liftCoefficient(angleOfAttack) ** 2;
     const separatedDrag = clamp((Math.abs(angleOfAttack) - STALL_ANGLE) * 0.20, 0, 0.22);
     const dragCoefficient = spec.dragCoefficient + inducedDrag + separatedDrag + groundDrag;
-    const boost = (this.fuel === 'experimental' ? 1.35 : 1) * (this.upgradedEngine ? 1.5 : 1);
-    const experimentalPropulsion = this.fuel === 'experimental' && this.upgradedEngine;
-    const dragDivisor = experimentalPropulsion ? 35 : 1;
-    const cruise = spec.cruiseKnots / KNOTS_PER_METER_PER_SECOND;
-    const thrustDrop = speed / (cruise * (experimentalPropulsion ? 9 : 1));
-    const thrust = spec.maxThrust * boost * this.throttle * this.parts.engine / (1 + 0.65 * thrustDrop ** 2);
+    const propulsion = this.propulsion(speed);
+    const thrust = propulsion.thrust * this.throttle;
     const wingDrag = relativeForward > 0 ? dragCoefficient : dragCoefficient + 0.5;
-    const drag = dynamicPressure * spec.wingArea * wingDrag / dragDivisor;
+    const drag = dynamicPressure * spec.wingArea * wingDrag / propulsion.dragDivisor;
 
     this.liftDirection.copy(this.up).addScaledVector(this.airDirection, -this.up.dot(this.airDirection)).normalize();
     this.force.copy(this.forward).multiplyScalar(thrust);

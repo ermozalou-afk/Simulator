@@ -1,20 +1,26 @@
 import {
-  Color, MathUtils, PerspectiveCamera, Quaternion, Scene, Vector3, WebGLRenderer,
+  Color, MathUtils, PCFSoftShadowMap, PerspectiveCamera, Quaternion, Scene, Vector3, WebGLRenderer,
 } from 'three';
 import { Aircraft, aircraftSpecs } from './flight';
 import { Person, SurfaceVehicle } from './ground';
 import { HUD } from './hud';
 import { makeAircraftVisual, makeBoatVisual, makeCarVisual, makeHumanVisual } from './models';
-import { World } from './world';
+import { crossesBox, World } from './world';
+import { bindings, lerpAngle, readPreference, savePreference } from './controls';
 import { TrainingRange } from './training';
 import './styles.css';
 
 const hud = new HUD();
+let layout = readPreference('layout', ['azerty', 'qwerty'] as const, 'azerty');
+hud.setLayout(layout);
 const scene = new Scene();
 const renderer = new WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.65));
 renderer.setClearColor(new Color('#a6c9d5'));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = PCFSoftShadowMap;
 hud.scene.appendChild(renderer.domElement);
+hud.attachRenderer(renderer);
 const camera = new PerspectiveCamera(65, 1, 0.12, 18000);
 const world = new World(scene);
 const training = new TrainingRange(scene);
@@ -26,6 +32,7 @@ const forward = new Vector3(0, 0, -1);
 const rotation = new Quaternion();
 const cameraPosition = new Vector3();
 const cameraTarget = new Vector3();
+const easedTarget = new Vector3();
 const bodyPosition = new Vector3();
 const bearing = new Vector3();
 const offset = new Vector3();
@@ -187,8 +194,7 @@ function interact() {
       carriedCar = car.position.clone().sub(boat.position).applyAxisAngle(up, -boat.yaw);
       carriedHeading = car.yaw - boat.yaw;
     }
-    person.teleport(candidate);
-    person.yaw = current.yaw;
+    person.teleport(candidate, current.yaw);
     lookYaw = current.yaw;
     seat = undefined;
     if (progress === 'landed') hud.notify('Flight complete. The basin is open for free flight.');
@@ -265,7 +271,7 @@ function reset() {
   boat.repair();
   carriedCar = null;
   training.reset();
-  person.teleport(world.locations.spawn.clone());
+  person.teleport(world.locations.spawn.clone(), 0);
   person.heal();
   lookYaw = -0.75;
   lookTilt = 0.18;
@@ -294,8 +300,23 @@ function runCommand(input?: string) {
   if (command === '/tp' && args.length === 3 && args.every((value) => Number.isFinite(Number(value)))) {
     const [x, y, z] = args.map(Number);
     const point = new Vector3(x, y, z);
-    if (seat?.kind === 'plane') seat.plane.aircraft.reset(point, seat.plane.aircraft.yaw);
-    else if (seat) seat.vehicle.reset(point, seat.vehicle.yaw);
+    if (Math.max(Math.abs(x), Math.abs(z)) > 1e6 || Math.abs(y) > 1e5) {
+      hud.notify('Teleport coordinates are outside the simulated area.');
+      return;
+    }
+    world.prepareCollisionAt(x, z);
+    if (seat?.kind === 'plane') {
+      const aircraft = seat.plane.aircraft;
+      const rideHeight = surface(x, z).height + aircraft.spec.gearHeight;
+      if (point.y <= rideHeight + 1) point.y = rideHeight;
+      if (aircraftObstacle(aircraft, point)) {
+        hud.notify('The teleport destination is obstructed.');
+        return;
+      }
+      const error = aircraft.teleport(point, surface);
+      if (error) { hud.notify(error); return; }
+      progress = aircraft.grounded ? 'boarded' : 'airborne';
+    } else if (seat) seat.vehicle.reset(point, seat.vehicle.yaw);
     else person.teleport(point);
     cameraSnap = true;
     hud.notify('Teleported');
@@ -311,6 +332,13 @@ hud.on('interact', interact);
 hud.on('service', service);
 hud.on('command', runCommand);
 hud.on('pause', () => keys.clear());
+hud.on('layout', (value) => {
+  if (value !== 'azerty' && value !== 'qwerty') return;
+  layout = value;
+  keys.clear();
+  savePreference('layout', value);
+  hud.setLayout(value);
+});
 
 const commands: Record<string, () => void> = {
   e: interact,
@@ -333,7 +361,7 @@ function keyboardInput(event: KeyboardEvent): string {
 }
 
 window.addEventListener('keydown', (event) => {
-  if (hud.typing || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+  if (hud.typing || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement) return;
   const key = keyboardInput(event);
   if (event.metaKey || event.altKey || !captured.has(key) || !hud.started) return;
   if (event.target instanceof HTMLButtonElement && key === ' ') return;
@@ -371,19 +399,42 @@ function fireTraining(kind: 'round' | 'rocket') {
   else nextRocket = elapsed + 1.6;
 }
 
-const treeProbeStart = new Vector3();
-const treeProbeEnd = new Vector3();
+const probeStart = new Vector3();
+const probeEnd = new Vector3();
+const localStart = new Vector3();
+const localEnd = new Vector3();
+const teleportOrientation = new Quaternion();
 const aircraftProbes = [[0, 0], [0, -.45], [0, .4], [-.46, 0], [.46, 0]] as const;
 
-function aircraftHitTree(aircraft: Aircraft) {
+function parkedVehicleHit(from: Vector3, to: Vector3, ignore: Aircraft) {
+  function hits(position: Vector3, yaw: number, x: number, low: number, high: number, z: number) {
+    if (Math.min(from.y, to.y) > position.y + high + .8 || Math.max(from.y, to.y) < position.y + low - .8) return false;
+    localStart.copy(from).sub(position).applyAxisAngle(up, -yaw);
+    localEnd.copy(to).sub(position).applyAxisAngle(up, -yaw);
+    return crossesBox(localStart, localEnd, .8, -x, low, -z, x, high, z);
+  }
+  for (const { aircraft } of fleet) {
+    if (aircraft !== ignore && aircraft.grounded && hits(aircraft.position, aircraft.yaw,
+      aircraft.spec.span * .42, -aircraft.spec.gearHeight, aircraft.spec.gearHeight, aircraft.spec.length * .48)) return true;
+  }
+  return hits(car.position, car.yaw, 1.05, 0, 1.7, 2.45) || hits(boat.position, boat.yaw, 2.65, 0, 2.7, 7.3);
+}
+
+function aircraftObstacle(aircraft: Aircraft, destination?: Vector3): string | undefined {
+  const end = destination ?? aircraft.position;
+  const start = destination ?? aircraft.previousPosition;
+  const endRotation = destination ? teleportOrientation.setFromAxisAngle(up, aircraft.yaw) : aircraft.rotation;
+  const startRotation = destination ? endRotation : aircraft.previousRotation;
   for (const [span, length] of aircraftProbes) {
     const x = span * aircraft.spec.span;
     const z = length * aircraft.spec.length;
-    treeProbeStart.set(x, 0, z).applyQuaternion(aircraft.previousRotation).add(aircraft.previousPosition);
-    treeProbeEnd.set(x, 0, z).applyQuaternion(aircraft.rotation).add(aircraft.position);
-    if (world.hitsTree(treeProbeStart, treeProbeEnd, .8)) return true;
+    probeStart.set(x, 0, z).applyQuaternion(startRotation).add(start);
+    probeEnd.set(x, 0, z).applyQuaternion(endRotation).add(end);
+    if (world.hitsTree(probeStart, probeEnd, .8)) return 'a tree';
+    if (world.hitsStructure(probeStart, probeEnd, .8)) return 'a structure';
+    if (parkedVehicleHit(probeStart, probeEnd, aircraft)) return 'a parked vehicle';
   }
-  return false;
+  return undefined;
 }
 
 function fixedUpdate(dt: number) {
@@ -391,20 +442,22 @@ function fixedUpdate(dt: number) {
   const hitsBefore = training.hits;
   training.step(dt);
   if (training.hits !== hitsBefore) hud.notify('Training target hit');
-  if (down('w')) fireTraining('round');
+  const map = bindings[layout];
+  if (down(map.rounds)) fireTraining('round');
   if (seat?.kind === 'plane') {
     const aircraft = seat.plane.aircraft;
     aircraft.step(dt, {
-      pitch: axis(['s'], ['z']),
-      roll: axis(['q'], ['d']),
-      yaw: axis(['a'], ['r']),
+      pitch: axis(['s'], [map.forward]),
+      roll: axis([map.left], ['d']),
+      yaw: axis([map.rudderLeft], ['r']),
       throttle: axis(['ShiftLeft', 'ShiftRight'], ['ControlLeft', 'ControlRight']),
       brake: down(' '),
     }, surface);
-    const hitTree = !aircraft.crashed && aircraftHitTree(aircraft);
-    if (hitTree) {
+    const obstacle = aircraft.crashed ? undefined : aircraftObstacle(aircraft);
+    if (obstacle) {
       aircraft.position.copy(aircraft.previousPosition);
       aircraft.crash();
+      aircraft.syncOrientation();
     }
     if (!aircraft.grounded && progress === 'boarded') progress = 'airborne';
     if (aircraft.grounded && progress === 'airborne' && !aircraft.crashed) {
@@ -414,18 +467,18 @@ function fixedUpdate(dt: number) {
     if (aircraft.loadFactor > 5) person.hurt((aircraft.loadFactor - 5) * dt * 0.022, 'torso');
     if (aircraft.pilotExposure > 0) person.hurt(aircraft.pilotExposure * dt, 'head');
     if (aircraft.crashed || person.health <= 0) {
-      hud.showCrash(hitTree ? 'The aircraft struck a tree.' : aircraft.crashed ? 'The aircraft exceeded its limits.' : 'The pilot could no longer continue.');
+      hud.showCrash(obstacle ? 'The aircraft struck ' + obstacle + '.' : aircraft.crashed ? 'The aircraft exceeded its limits.' : 'The pilot could no longer continue.');
     }
   } else if (seat) {
     seat.vehicle.step(dt, {
-      forward: axis(['z'], ['s']), side: axis(['d'], ['q']), brake: down(' '),
+      forward: axis([map.forward], ['s']), side: axis(['d'], [map.left]), brake: down(' '),
     }, { sample: seat.kind === 'car' ? ground.sample : surface, blocks: (x, z, radius) => world.blocks(x, z, radius) });
     if (seat.vehicle.condition <= 0) hud.showCrash('The vehicle is no longer operable.');
   } else {
     lookYaw += axis(['arrowleft'], ['arrowright']) * dt * 1.8;
     lookTilt = MathUtils.clamp(lookTilt + axis(['arrowdown'], ['arrowup']) * dt * 0.8, -0.35, 0.7);
     person.step(dt, {
-      forward: axis(['z'], ['s']), side: axis(['d'], ['q']),
+      forward: axis([map.forward], ['s']), side: axis(['d'], [map.left]),
       sprint: down('ShiftLeft', 'ShiftRight'),
       vertical: axis([' '], ['ControlLeft', 'ControlRight']), heading: lookYaw,
     }, ground);
@@ -433,6 +486,7 @@ function fixedUpdate(dt: number) {
   }
   if (carriedCar) {
     car.previousPosition.copy(car.position);
+    car.previousYaw = car.yaw;
     car.position.copy(offset.copy(carriedCar).applyAxisAngle(up, boat.yaw).add(boat.position));
     car.yaw = boat.yaw + carriedHeading;
   }
@@ -452,15 +506,16 @@ function updateHUD() {
   const destination = seat ? undefined : boardingTarget();
   const serviceLabel = serviceAction()?.label;
   const interactLabel = seat ? canExit() ? 'Leave seat' : undefined : destination ? 'Board ' + seatName(destination) : undefined;
+  const { forward, left, rounds } = bindings[layout];
   let hint = '';
   if (!seat) hint = destination ? 'Press E to board' : person.swimming ? 'Space to rise · Ctrl to dive' : 'Approach a parked vehicle';
   else if (plane) {
-    hint = plane.grounded ? 'Hold Shift for throttle · Hold S until climbing' : 'Z/S pitch · Q/D bank · C camera';
+    hint = plane.grounded ? 'Hold Shift for throttle · Hold S until climbing' : forward.toUpperCase() + '/S pitch · ' + left.toUpperCase() + '/D bank · C camera';
     if (plane.stalled) hint = 'Stall · lower the nose to regain airspeed';
     if (plane.overspeed) hint = 'Overspeed · reduce throttle and ease the controls';
     if (plane.grounded && progress === 'landed') hint = 'Brake to a stop · E to leave the seat';
-    if (fighterInRange() && !plane.stalled && !plane.overspeed) hint = 'Training range · W rounds · X rocket';
-  } else hint = 'Z/S power · Q/D steering · Space to brake';
+    if (fighterInRange() && !plane.stalled && !plane.overspeed) hint = 'Training range · ' + rounds.toUpperCase() + ' rounds · X rocket';
+  } else hint = forward.toUpperCase() + '/S power · ' + left.toUpperCase() + '/D steering · Space to brake';
   hud.update({
     mode: plane ? (plane.grounded ? 'Ground roll' : 'In flight') : vehicle ? (boating ? 'Boating' : 'Driving') : person.swimming ? 'Swimming' : 'On foot',
     vehicle: seat ? seatName(seat) : 'Alder Basin',
@@ -478,7 +533,7 @@ function updateHUD() {
 function updateVisuals(alpha: number, frameTime: number) {
   avatar.group.visible = !seat;
   avatar.group.position.lerpVectors(person.previousPosition, person.position, alpha);
-  avatar.group.rotation.y = person.yaw;
+  avatar.group.rotation.y = lerpAngle(person.previousYaw, person.yaw, alpha);
   avatar.animate(person.speed, elapsed, person.swimming);
   for (const item of fleet) {
     const { aircraft, visual } = item;
@@ -488,13 +543,14 @@ function updateVisuals(alpha: number, frameTime: number) {
     visual.animate(aircraft.airspeed, aircraft.throttle, elapsed);
   }
   carVisual.position.lerpVectors(car.previousPosition, car.position, alpha);
-  carVisual.rotation.y = car.yaw;
+  carVisual.rotation.y = lerpAngle(car.previousYaw, car.yaw, alpha);
   boatVisual.position.lerpVectors(boat.previousPosition, boat.position, alpha);
-  boatVisual.rotation.y = boat.yaw;
+  boatVisual.rotation.y = lerpAngle(boat.previousYaw, boat.yaw, alpha);
   world.update(subject().position, elapsed);
 
   const active = subject();
   bodyPosition.lerpVectors(active.previousPosition, active.position, alpha);
+  let visualHeading = active instanceof Aircraft ? active.yaw : lerpAngle(active.previousYaw, active.yaw, alpha);
   camera.up.copy(up);
   if (!hud.started) {
     const first = fleet[0].aircraft.position;
@@ -503,25 +559,26 @@ function updateVisuals(alpha: number, frameTime: number) {
   } else if (seat?.kind === 'plane') {
     rotation.slerpQuaternions(seat.plane.aircraft.previousRotation, seat.plane.aircraft.rotation, alpha);
     bearing.copy(forward).applyQuaternion(rotation);
+    visualHeading = Math.atan2(-bearing.x, -bearing.z);
     if (cameraIndex === 1) {
       const eye = seat.plane.visual.cockpitEye;
       cameraPosition.copy(eye ?? offset.set(0, 0.85, -0.45)).applyQuaternion(rotation).add(bodyPosition);
       cameraTarget.copy(cameraPosition).addScaledVector(bearing, 100);
       camera.up.applyQuaternion(rotation);
     } else if (cameraIndex === 2) {
-      cameraPosition.set(14, 5, -12).applyAxisAngle(up, active.yaw + Math.sin(elapsed * 0.22) * 0.9).add(bodyPosition);
+      cameraPosition.set(14, 5, -12).applyAxisAngle(up, visualHeading + Math.sin(elapsed * 0.22) * 0.9).add(bodyPosition);
       cameraTarget.copy(bodyPosition).addScaledVector(bearing, 3);
     } else {
       cameraPosition.copy(bodyPosition).addScaledVector(bearing, -13).add(offset.set(0, 4.6, 0));
       cameraTarget.copy(bodyPosition).addScaledVector(bearing, 8).add(offset.set(0, 0.55, 0));
     }
   } else if (seat) {
-    bearing.copy(forward).applyAxisAngle(up, active.yaw);
+    bearing.copy(forward).applyAxisAngle(up, visualHeading);
     if (cameraIndex === 1) {
       cameraPosition.copy(bodyPosition).add(offset.set(0, 1.5, 0)).addScaledVector(bearing, 0.1);
       cameraTarget.copy(cameraPosition).addScaledVector(bearing, 30);
     } else {
-      cameraPosition.set(cameraIndex === 2 ? 8 : 0, 3.8, 8).applyAxisAngle(up, active.yaw).add(bodyPosition);
+      cameraPosition.set(cameraIndex === 2 ? 8 : 0, 3.8, 8).applyAxisAngle(up, visualHeading).add(bodyPosition);
       cameraTarget.copy(bodyPosition).addScaledVector(bearing, 3);
     }
   } else {
@@ -532,9 +589,20 @@ function updateVisuals(alpha: number, frameTime: number) {
     const underCamera = surface(cameraPosition.x, cameraPosition.z);
     if (!person.swimming && !underCamera.water) cameraPosition.y = Math.max(cameraPosition.y, underCamera.height + 0.4);
   }
-  if (cameraSnap || (seat && cameraIndex === 1)) camera.position.copy(cameraPosition);
-  else camera.position.lerp(cameraPosition, 1 - Math.exp(-frameTime * 10));
-  camera.lookAt(cameraTarget);
+  const exactView = cameraSnap || (seat && cameraIndex === 1);
+  const damping = exactView ? 1 : 1 - Math.exp(-frameTime * 10);
+  camera.position.lerp(cameraPosition, damping);
+  easedTarget.lerp(cameraTarget, damping);
+  camera.lookAt(easedTarget);
+  const fov = seat?.kind === 'plane' && cameraIndex === 0
+    ? 65 + MathUtils.clamp(seat.plane.aircraft.airspeed / 95 + (Math.abs(seat.plane.aircraft.loadFactor) - 1) * .22, 0, 1) * 4
+    : 65;
+  const nextFov = MathUtils.lerp(camera.fov, fov, damping);
+  if (Math.abs(nextFov - camera.fov) > .005) {
+    camera.fov = nextFov;
+    camera.updateProjectionMatrix();
+  }
+  hud.updateCompass(-MathUtils.radToDeg(visualHeading));
   cameraSnap = false;
 }
 

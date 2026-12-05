@@ -68,6 +68,7 @@ export class Person {
   readonly previousPosition: Vector3;
   readonly wounds: Record<BodyPart, number> = { head: 1, torso: 1, legs: 1, arms: 1 };
   yaw = 0;
+  previousYaw = 0;
   speed = 0;
   health = 1;
   swimming = false;
@@ -93,7 +94,8 @@ export class Person {
     this.health = Math.max(0, this.health - amount);
   }
 
-  teleport(position: Vector3) {
+  teleport(position: Vector3, yaw = this.yaw) {
+    this.yaw = this.previousYaw = yaw;
     this.position.copy(position);
     this.previousPosition.copy(position);
     this.velocity.set(0, 0, 0);
@@ -105,6 +107,7 @@ export class Person {
   step(dt: number, controls: PersonControls, world: GroundWorld) {
     if (!Number.isFinite(dt) || dt <= 0) return;
     this.previousPosition.copy(this.position);
+    this.previousYaw = this.yaw;
     if (this.health === 0) {
       this.speed = 0;
       return;

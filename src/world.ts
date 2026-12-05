@@ -5,7 +5,9 @@ import {
   InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
   PlaneGeometry, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace, Vector3,
 } from 'three'
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 
+const sunOffset = new Vector3(-260, 205, -335)
 const seaLevel = -3
 const cellSize = 300
 const divisions = 20
@@ -119,7 +121,30 @@ function surfaceColor(x: number, z: number, height: number, color: Color) {
   color.multiplyScalar(.94 + .12 * noise(13 + x / 35, 38 + z / 35))
 }
 
-type Collider = { x: number; z: number; halfX: number; halfZ: number }
+type Collider = { x: number; z: number; halfX: number; halfZ: number; minY: number; maxY: number; ground: boolean }
+
+export function crossesBox(from: Vector3, to: Vector3, radius: number,
+  minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number) {
+  let enter = 0, exit = 1
+  const slabs = [
+    [from.x, to.x, minX, maxX],
+    [from.y, to.y, minY, maxY],
+    [from.z, to.z, minZ, maxZ],
+  ]
+  for (const [start, end, lower, upper] of slabs) {
+    const min = lower - radius, max = upper + radius
+    const delta = end - start
+    if (Math.abs(delta) < 1e-8) {
+      if (start < min || start > max) return false
+      continue
+    }
+    const a = (min - start) / delta, b = (max - start) / delta
+    enter = Math.max(enter, Math.min(a, b))
+    exit = Math.min(exit, Math.max(a, b))
+    if (exit < enter) return false
+  }
+  return true
+}
 type Tree = { x: number; y: number; z: number; size: number; type: 'pine' | 'broadleaf' | 'jungle' | 'snow' }
 // Scale a segment into the unit sphere so fast movement also detects a crossing.
 function crossesEllipsoid(from: Vector3, to: Vector3, radius: number,
@@ -148,39 +173,90 @@ const treePalette = {
 }
 
 function makeTerrain(tileX: number, tileZ: number, material: MeshStandardMaterial, near: boolean) {
-  const count = near ? divisions : 6
+  const count = near ? divisions : 5
   const span = cellSize / count
+  const originX = tileX * cellSize, originZ = tileZ * cellSize
   const vertices: number[] = [], colors: number[] = [], indices: number[] = []
+  const vertexIndices = new Map<string, number>()
   const color = new Color()
-  for (let iz = 0; iz <= count; iz++) {
-    for (let ix = 0; ix <= count; ix++) {
-      const x = tileX * cellSize + ix * span
-      const z = tileZ * cellSize + iz * span
-      const h = near ? terrainHeight(x, z) : renderedHeight(x, z)
-      vertices.push(ix * span, h - (near ? 0 : .15), iz * span)
-      surfaceColor(x, z, h, color)
-      colors.push(color.r, color.g, color.b)
-    }
+  function vertex(x: number, z: number) {
+    const key = `${x}/${z}`
+    const existing = vertexIndices.get(key)
+    if (existing !== undefined) return existing
+    const h = terrainHeight(originX + x, originZ + z)
+    const index = vertices.length / 3
+    vertices.push(x, h, z)
+    surfaceColor(originX + x, originZ + z, h, color)
+    colors.push(color.r, color.g, color.b)
+    vertexIndices.set(key, index)
+    return index
   }
+
   for (let iz = 0; iz < count; iz++) {
     for (let ix = 0; ix < count; ix++) {
-      const a = iz * (count + 1) + ix, b = a + 1, c = a + count + 1, d = c + 1
-      indices.push(a, c, b, d, b, c)
+      const x = ix * span, z = iz * span
+      const corners = [[x, z], [x, z + span], [x + span, z + span], [x + span, z]]
+      if (near || (ix > 0 && ix < count - 1 && iz > 0 && iz < count - 1)) {
+        const [a, b, c, d] = corners.map(([vx, vz]) => vertex(vx, vz))
+        indices.push(a, b, d, c, d, b)
+      } else {
+        const center = vertex(x + span / 2, z + span / 2)
+        const ring: number[] = []
+        corners.forEach(([ax, az], edge) => {
+          const [bx, bz] = corners[(edge + 1) % 4]
+          const boundary = (ax === bx && (ax === 0 || ax === cellSize)) || (az === bz && (az === 0 || az === cellSize))
+          const segments = boundary ? span / spacing : 1
+          for (let k = 0; k < segments; k++) ring.push(vertex(mix(ax, bx, k / segments), mix(az, bz, k / segments)))
+        })
+        ring.forEach((value, i) => indices.push(center, value, ring[(i + 1) % ring.length]))
+      }
     }
+  }
+
+  if (!near) {
+    // All four edges share the fine height lattice. Skirts close the transition
+    // where the outermost streamed tiles overlap the distant terrain.
+    const corners = [[0, 0], [0, cellSize], [cellSize, cellSize], [cellSize, 0]]
+    corners.forEach(([ax, az], edge) => {
+      const [bx, bz] = corners[(edge + 1) % 4]
+      let previousTop = -1, previousBottom = -1
+      for (let i = 0; i <= divisions; i++) {
+        const top = vertex(mix(ax, bx, i / divisions), mix(az, bz, i / divisions))
+        const j = top * 3
+        const bottom = vertices.length / 3
+        vertices.push(vertices[j], vertices[j + 1] - 100, vertices[j + 2])
+        colors.push(colors[j] * .68, colors[j + 1] * .68, colors[j + 2] * .68)
+        if (i > 0) indices.push(previousTop, previousBottom, top, top, previousBottom, bottom)
+        previousTop = top
+        previousBottom = bottom
+      }
+    })
   }
   const geo = new BufferGeometry()
   geo.setAttribute('position', new BufferAttribute(new Float32Array(vertices), 3))
   geo.setAttribute('color', new BufferAttribute(new Float32Array(colors), 3))
   geo.setIndex(indices)
   geo.computeVertexNormals()
+  const normals = geo.getAttribute('normal')
+  const normal = new Vector3()
+  for (const index of vertexIndices.values()) {
+    const x = vertices[index * 3], z = vertices[index * 3 + 2]
+    if (x !== 0 && z !== 0 && x !== cellSize && z !== cellSize) continue
+    const east = terrainHeight(originX + x + spacing, originZ + z)
+    const west = terrainHeight(originX + x - spacing, originZ + z)
+    const south = terrainHeight(originX + x, originZ + z + spacing)
+    const north = terrainHeight(originX + x, originZ + z - spacing)
+    normal.set(west - east, spacing * 2, north - south).normalize()
+    normals.setXYZ(index, normal.x, normal.y, normal.z)
+  }
   const mesh = new Mesh(geo, material)
-  mesh.position.set(tileX * cellSize, 0, tileZ * cellSize)
+  mesh.position.set(originX, 0, originZ)
   mesh.receiveShadow = true
   return mesh
 }
 
 function makeDistantTerrain(material: MeshStandardMaterial, x: number, z: number) {
-  const size = 14_400, resolution = 64
+  const size = 17_000, resolution = 80
   const geometry = new PlaneGeometry(size, size, resolution, resolution)
   geometry.rotateX(-Math.PI / 2)
   const positions = geometry.getAttribute('position')
@@ -190,7 +266,7 @@ function makeDistantTerrain(material: MeshStandardMaterial, x: number, z: number
     const worldX = positions.getX(i) + x
     const worldZ = positions.getZ(i) + z
     const height = terrainHeight(worldX, worldZ)
-    positions.setY(i, height - 19)
+    positions.setY(i, height - 12)
     surfaceColor(worldX, worldZ, height, color)
     color.toArray(colors, i * 3)
   }
@@ -208,8 +284,8 @@ function addTreeMeshes(trees: Tree[]) {
   const trunkBatch = new InstancedMesh(treeTrunk, bark, trees.length)
   const pineTrees = trees.filter(t => t.type === 'pine' || t.type === 'snow')
   const broadTrees = trees.filter(t => t.type === 'jungle' || t.type === 'broadleaf')
-  const pineBatch = new InstancedMesh(treePine, leafMaterial, pineTrees.length * 2)
-  const broadBatch = new InstancedMesh(treeBroad, leafMaterial, broadTrees.length * 2)
+  const pineBatch = pineTrees.length ? new InstancedMesh(treePine, leafMaterial, pineTrees.length * 2) : undefined
+  const broadBatch = broadTrees.length ? new InstancedMesh(treeBroad, leafMaterial, broadTrees.length * 2) : undefined
   const matrixAt = (batch: InstancedMesh, index: number, x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
     transform.position.set(x, y, z)
     transform.scale.set(sx, sy, sz)
@@ -219,7 +295,7 @@ function addTreeMeshes(trees: Tree[]) {
   trees.forEach((tree, index) => {
     matrixAt(trunkBatch, index, tree.x, tree.y + tree.size * .26, tree.z, tree.size * .22, tree.size * .60, tree.size * .22)
   })
-  pineTrees.forEach((tree, index) => {
+  if (pineBatch) pineTrees.forEach((tree, index) => {
     const { x, y, z, size, type } = tree
     const baseColor = type === 'snow' ? treePalette.pine : treePalette[type]
     matrixAt(pineBatch, index * 2, x, y + size * .58, z, size * .27, size * .72, size * .27)
@@ -227,7 +303,7 @@ function addTreeMeshes(trees: Tree[]) {
     matrixAt(pineBatch, index * 2 + 1, x, y + size * .86, z, size * .19, size * .65, size * .19)
     pineBatch.setColorAt(index * 2 + 1, color.copy(treePalette[type]).multiplyScalar(1.02))
   })
-  broadTrees.forEach((tree, index) => {
+  if (broadBatch) broadTrees.forEach((tree, index) => {
     const { x, y, z, size, type } = tree
     const dark = .77 + hash(Math.floor(z), Math.floor(x)) * .34
     matrixAt(broadBatch, 2 * index, x, y + size * .78, z, size * .32, size * .28, size * .30)
@@ -235,7 +311,12 @@ function addTreeMeshes(trees: Tree[]) {
     matrixAt(broadBatch, 2 * index + 1, x + size * .15, y + size * .96, z - size * .07, size * .24, size * .24, size * .21)
     broadBatch.setColorAt(2 * index + 1, color.multiplyScalar(1.13))
   })
-  group.add(trunkBatch, pineBatch, broadBatch)
+  for (const batch of [trunkBatch, pineBatch, broadBatch]) {
+    if (!batch) continue
+    batch.castShadow = true
+    batch.receiveShadow = true
+    group.add(batch)
+  }
   return group
 }
 
@@ -263,10 +344,12 @@ function skyDome() {
         sky += vec3(.24, .15, .065) * pow(towardSun, 10.0);
         sky += vec3(.13, .12, .09) * smoothstep(.994, .9985, towardSun);
         gl_FragColor = vec4(sky, 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   })
-  const mesh = new Mesh(new SphereGeometry(9200, 24, 14), material)
+  const mesh = new Mesh(new SphereGeometry(16000, 24, 14), material)
   mesh.frustumCulled = false
   mesh.renderOrder = -10
   return mesh
@@ -367,6 +450,8 @@ function cloudLayer() {
         float opacity = density * .66 * smoothstep(85.0, 245.0, range) * (1.0 - smoothstep(3900.0, 7800.0, range));
         vec3 haze = mix(vec3(.63, .73, .78), vec3(.98, .988, .975), smoothstep(-.8, .70, p.y));
         gl_FragColor = vec4(haze, opacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
       }
     `,
   })
@@ -387,6 +472,11 @@ const concrete = new MeshStandardMaterial({ color: '#929084', roughness: 1 })
 const oakWood = new MeshStandardMaterial({ color: '#6f5438', roughness: .95 })
 const red = new MeshStandardMaterial({ color: '#a44a38', roughness: .87 })
 
+function indexedGeometry(geometry: BufferGeometry) {
+  geometry.setIndex(Array.from({ length: geometry.getAttribute('position').count }, (_, index) => index))
+  return geometry
+}
+
 export class World {
   readonly locations = {
     spawn: new Vector3(-32, 0, 510),
@@ -403,6 +493,11 @@ export class World {
   private readonly landmarks = new Group()
   private readonly chunks = new Map<string, TerrainChunk>()
   private readonly colliders: Collider[] = []
+  private readonly treeData = new Map<string, Tree[]>()
+  readonly windDirection = new Vector3(.84, 0, -.54).normalize()
+  readonly sunlight = new DirectionalLight('#fff0d8', 2.25)
+  readonly ambientLight = new HemisphereLight('#d9e8ff', '#79765d', 1.25)
+  private readonly windsock = new Group()
   private readonly terrainMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 1 })
   private readonly sky = skyDome()
   private readonly water = waterSurface()
@@ -415,13 +510,16 @@ export class World {
   constructor(scene: Scene) {
     scene.fog ??= new FogExp2(fogColor, .00019)
     scene.add(this.sky, this.water, this.clouds, this.ground, this.landmarks)
-    const ambient = new HemisphereLight('#d9e8ff', '#79765d', 1.25)
-    const sun = new DirectionalLight('#fff0d8', 2.25)
-    sun.position.set(-260, 205, -335)
-    scene.add(ambient, sun)
+    this.sunlight.position.set(-260, 205, -335)
+    this.sunlight.castShadow = true
+    this.sunlight.shadow.mapSize.set(2048, 2048)
+    Object.assign(this.sunlight.shadow.camera, { left: -180, right: 180, bottom: -180, top: 180, far: 1000 })
+    this.sunlight.shadow.normalBias = .045
+    scene.add(this.ambientLight, this.sunlight, this.sunlight.target)
     this.buildAirfield()
     this.buildTown()
     this.buildSpecialSites()
+    this.batchLandmarks()
     this.update(this.locations.spawn, 0)
   }
 
@@ -443,7 +541,8 @@ export class World {
   }
 
   blocks(x: number, z: number, radius: number) {
-    for (const { x: cx, z: cz, halfX, halfZ } of this.colliders) {
+    for (const { x: cx, z: cz, halfX, halfZ, ground } of this.colliders) {
+      if (!ground) continue
       const dx = Math.max(Math.abs(cx - x) - halfX, 0)
       const dz = Math.max(Math.abs(cz - z) - halfZ, 0)
       if (dx * dx + dz * dz < radius * radius) return true
@@ -451,15 +550,25 @@ export class World {
     const tx = Math.floor(x / cellSize), tz = Math.floor(z / cellSize)
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const chunk = this.chunks.get(`${tx + dx}/${tz + dz}`)
-        if (!chunk) continue
-        for (const tree of chunk.trees) {
+        for (const tree of this.treesAt(tx + dx, tz + dz)) {
           const reach = radius + tree.size * .053
           if ((tree.x - x) ** 2 + (tree.z - z) ** 2 < reach * reach) return true
         }
       }
     }
     return false
+  }
+
+  hitsStructure(from: Vector3, to: Vector3, radius: number) {
+    return this.colliders.some(({ x, z, halfX, halfZ, minY, maxY }) =>
+      crossesBox(from, to, radius, x - halfX, minY, z - halfZ, x + halfX, maxY, z + halfZ))
+  }
+
+  prepareCollisionAt(x: number, z: number) {
+    const tx = Math.floor(x / cellSize), tz = Math.floor(z / cellSize)
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) this.treesAt(tx + dx, tz + dz)
+    }
   }
 
   hitsTree(from: Vector3, to: Vector3, radius: number) {
@@ -469,8 +578,7 @@ export class World {
     const minZ = Math.min(from.z, to.z) - margin, maxZ = Math.max(from.z, to.z) + margin
     for (let tz = Math.floor(minZ / cellSize); tz <= Math.floor(maxZ / cellSize); tz++) {
       for (let tx = Math.floor(minX / cellSize); tx <= Math.floor(maxX / cellSize); tx++) {
-        const trees = this.chunks.get(`${tx}/${tz}`)?.trees
-        if (!trees) continue
+        const trees = this.treesAt(tx, tz)
         for (const { x, y, z, size, type } of trees) {
           if (x < minX || x > maxX || z < minZ || z > maxZ
             || Math.min(from.y, to.y) > y + size * 1.2 + radius
@@ -489,6 +597,12 @@ export class World {
 
   update(position: Vector3, elapsed: number) {
     this.sky.position.copy(position)
+    if (this.sunlight.castShadow) {
+      this.sunlight.target.position.copy(position)
+      this.sunlight.position.copy(position).add(sunOffset)
+    }
+    this.windsock.rotation.y = Math.atan2(-this.windDirection.z, this.windDirection.x) + Math.sin(elapsed * 1.9) * .16
+    this.windsock.rotation.z = -.16 + Math.sin(elapsed * 3.2) * .07
     this.water.material.uniforms.time.value = elapsed
     this.water.position.x = position.x
     this.water.position.z = position.z
@@ -541,7 +655,7 @@ export class World {
     const current = this.chunks.get(key)
     if (current) this.removeChunk(current)
     const surface = makeTerrain(x, z, this.terrainMaterial, near)
-    const trees = near ? this.treesFor(x, z) : []
+    const trees = near ? this.treesAt(x, z) : []
     const vegetation = trees.length ? addTreeMeshes(trees) : undefined
     this.chunks.set(key, { surface, near, trees, vegetation })
     this.ground.add(surface)
@@ -555,6 +669,54 @@ export class World {
       if (object instanceof InstancedMesh) object.dispose()
     })
     chunk.vegetation?.removeFromParent()
+  }
+
+  private treesAt(tx: number, tz: number) {
+    const key = `${tx}/${tz}`
+    const cached = this.treeData.get(key)
+    if (cached) return cached
+    const trees = this.treesFor(tx, tz)
+    if (this.treeData.size >= 420) {
+      const oldest = this.treeData.keys().next().value
+      if (oldest !== undefined) this.treeData.delete(oldest)
+    }
+    this.treeData.set(key, trees)
+    return trees
+  }
+
+  private batchLandmarks() {
+    const byMaterial = new Map<Mesh['material'], Map<string, Mesh[]>>()
+    for (const object of this.landmarks.children) {
+      if (!(object instanceof Mesh) || Array.isArray(object.material)
+        || object.material.transparent || object.geometry.groups.length > 1 && !(object.geometry instanceof BoxGeometry)) continue
+      const attributes = Object.keys(object.geometry.attributes).sort().join(',')
+      const key = `${object.castShadow}/${object.receiveShadow}/${attributes}`
+      const groups = byMaterial.get(object.material) ?? new Map<string, Mesh[]>()
+      const batch = groups.get(key) ?? []
+      batch.push(object)
+      groups.set(key, batch)
+      byMaterial.set(object.material, groups)
+    }
+    for (const [material, groups] of byMaterial) {
+      for (const batch of groups.values()) {
+        if (batch.length < 2) continue
+        const copies = batch.map(mesh => {
+          mesh.updateMatrix()
+          return mesh.geometry.clone().applyMatrix4(mesh.matrix)
+        })
+        const merged = mergeGeometries(copies.map(geometry => geometry.index ? geometry : indexedGeometry(geometry)))
+        for (const geometry of copies) geometry.dispose()
+        if (!merged) continue
+        const mesh = new Mesh(merged, material)
+        mesh.castShadow = batch[0].castShadow
+        mesh.receiveShadow = batch[0].receiveShadow
+        this.landmarks.add(mesh)
+        for (const object of batch) {
+          object.geometry.dispose()
+          object.removeFromParent()
+        }
+      }
+    }
   }
 
   private treesFor(tx: number, tz: number) {
@@ -580,13 +742,13 @@ export class World {
     return trees
   }
 
-  private box(x: number, y: number, z: number, width: number, height: number, depth: number, material: MeshStandardMaterial | MeshBasicMaterial, solid = false) {
+  private box(x: number, y: number, z: number, width: number, height: number, depth: number, material: MeshStandardMaterial | MeshBasicMaterial, solid: boolean | 'air' = false) {
     const mesh = new Mesh(new BoxGeometry(width, height, depth), material)
     mesh.position.set(x, y, z)
     mesh.receiveShadow = true
     if (solid) {
       mesh.castShadow = true
-      this.colliders.push({ x, z, halfX: width / 2, halfZ: depth / 2 })
+      this.colliders.push({ x, z, halfX: width / 2, halfZ: depth / 2, minY: y - height / 2, maxY: y + height / 2, ground: solid === true })
     }
     this.landmarks.add(mesh)
     return mesh
@@ -683,7 +845,7 @@ export class World {
 
   private building(x: number, y: number, z: number, width: number, depth: number, height: number, wall: MeshStandardMaterial, windows = true) {
     this.box(x, y + height / 2, z, width, height, depth, wall, true)
-    this.box(x, y + height + .25, z, width + .5, .5, depth + .5, roofMetal)
+    this.box(x, y + height + .25, z, width + .5, .5, depth + .5, roofMetal, 'air')
     if (windows) {
       const count = Math.max(2, Math.floor(width / 4))
       for (let i = 0; i < count; i++) {
@@ -711,16 +873,18 @@ export class World {
     this.building(-98, 0, 516, 16, 15, 4, concrete)
     this.sign('SERVICE', -98, 3.43, 523.56, 6, 1.5, 0)
     this.building(-72, 0, 447, 9.5, 9, 3.8, roofMetal)
-    this.box(-72, 7.1, 447, 4.2, 6.8, 4.2, concrete)
-    this.box(-72, 11.3, 447, 6.6, 2.2, 6.7, blueGlass)
-    this.box(-72, 12.62, 447, 6.9, .45, 7, roofMetal)
-    this.box(-72, 14.3, 447, .22, 3.2, .22, trim)
-    this.box(-72, 15.6, 447, 2.9, .13, .15, trim)
-    this.box(-53, 3.1, 449, .12, 6.2, .12, trim)
-    const windsock = new Mesh(new CylinderGeometry(.14, .43, 2.25, 12, 1, true), red)
-    windsock.rotation.z = Math.PI / 2
-    windsock.position.set(-51.9, 6.0, 449)
-    this.landmarks.add(windsock)
+    this.box(-72, 7.1, 447, 4.2, 6.8, 4.2, concrete, 'air')
+    this.box(-72, 11.3, 447, 6.6, 2.2, 6.7, blueGlass, 'air')
+    this.box(-72, 12.62, 447, 6.9, .45, 7, roofMetal, 'air')
+    this.box(-72, 14.3, 447, .22, 3.2, .22, trim, 'air')
+    this.box(-72, 15.6, 447, 2.9, .13, .15, trim, 'air')
+    this.box(-53, 3.1, 449, .12, 6.2, .12, trim, 'air')
+    const sock = new Mesh(new CylinderGeometry(.14, .43, 2.25, 12, 1, true), red)
+    sock.rotation.z = Math.PI / 2
+    sock.position.x = 1.12
+    this.windsock.position.set(-53, 6, 449)
+    this.windsock.add(sock)
+    this.landmarks.add(this.windsock)
     this.buildGroundCrew(-49, 0, 499)
     this.buildGroundCrew(-62, 0, 472)
   }
@@ -738,7 +902,7 @@ export class World {
     head.position.set(x, y + 1.62, z)
     this.landmarks.add(head)
     this.box(x - .51, y + 1.92, z, .09, .27, .07, vest).rotation.z = .58
-    this.colliders.push({ x, z, halfX: .25, halfZ: .16 })
+    this.colliders.push({ x, z, halfX: .25, halfZ: .16, minY: y, maxY: y + 1.8, ground: true })
   }
 
   private buildTown() {
@@ -792,12 +956,12 @@ export class World {
     ramp.receiveShadow = true
     this.landmarks.add(ramp)
     for (let x = outerX + 6; x < -740; x += 8) {
-      this.box(x, launchRampHeight(x) - 1.12, z - halfWidth + .25, .48, 2.2, .48, oakWood)
-      this.box(x, launchRampHeight(x) - 1.12, z + halfWidth - .25, .48, 2.2, .48, oakWood)
+      this.box(x, launchRampHeight(x) - 1.12, z - halfWidth + .25, .48, 2.2, .48, oakWood, 'air')
+      this.box(x, launchRampHeight(x) - 1.12, z + halfWidth - .25, .48, 2.2, .48, oakWood, 'air')
     }
-    this.box(marina.x, seaLevel + .72, marina.z + 8, 44, .44, 5, oakWood)
-    this.box(marina.x - 20, seaLevel + .70, marina.z + 14, 5, .42, 15, oakWood)
-    for (let i = -3; i <= 3; i++) this.box(marina.x + 6 * i, seaLevel + .32, marina.z + 8, .34, 3.5, .34, oakWood)
+    this.box(marina.x, seaLevel + .72, marina.z + 8, 44, .44, 5, oakWood, 'air')
+    this.box(marina.x - 20, seaLevel + .70, marina.z + 14, 5, .42, 15, oakWood, 'air')
+    for (let i = -3; i <= 3; i++) this.box(marina.x + 6 * i, seaLevel + .32, marina.z + 8, .34, 3.5, .34, oakWood, 'air')
     this.sign('MARINA', marina.x + 17, seaLevel + 2.2, marina.z + 8, 5, 1.12, 0)
   }
 }

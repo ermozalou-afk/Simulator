@@ -1,9 +1,10 @@
-import './styles.css';
 import {
-  AmbientLight, Box3, DirectionalLight, Mesh, MeshStandardMaterial, Object3D,
-  PerspectiveCamera, Scene, Sphere, Vector3, WebGLRenderer,
+  AmbientLight, Box3, Color, DirectionalLight, Mesh, MeshStandardMaterial, Object3D,
+  PerspectiveCamera, Scene, Sphere, Vector3, WebGLRenderer, WebGLRenderTarget,
+  SRGBColorSpace,
   type Material,
 } from 'three';
+import { bindings, type KeyboardLayout } from './controls';
 
 export interface HUDState {
   mode: string;
@@ -57,7 +58,10 @@ function severity(value: number): string {
 class ConditionModel {
   private readonly scene = new Scene();
   private readonly camera = new PerspectiveCamera(35, 1, .01, 1000);
-  private readonly renderer: WebGLRenderer;
+  private readonly target = new WebGLRenderTarget(1, 1);
+  private readonly canvas = document.createElement('canvas');
+  private readonly pixels: Uint8Array<ArrayBuffer> = new Uint8Array(320 * 180 * 4);
+  private readonly background = new Color();
   private readonly group = new Object3D();
   private readonly partMeshes = new Map<string, { mesh: Mesh; original: Material | Material[] }[]>();
   private readonly brackets = [
@@ -70,28 +74,29 @@ class ConditionModel {
   private changes = '';
 
   constructor(private readonly host: HTMLElement) {
-    this.renderer = new WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    this.host.replaceChildren(this.renderer.domElement);
-    this.renderer.domElement.setAttribute('aria-hidden', 'true');
+    this.target.texture.colorSpace = SRGBColorSpace;
+    this.host.replaceChildren(this.canvas);
+    this.canvas.setAttribute('aria-hidden', 'true');
     const key = new DirectionalLight(0xfff0d7, 2.1);
     key.position.set(-5, 6, 3);
     this.scene.add(this.group, new AmbientLight(0xb9dbd1, 1.5), key);
   }
 
-  update(source: Object3D, health: Record<string, number>, mapped?: Partial<Record<string, Object3D>>): void {
+  update(renderer: WebGLRenderer, source: Object3D, health: Record<string, number>, mapped?: Partial<Record<string, Object3D>>): void {
     const names = Object.keys(health);
     const namesSignature = names.join(',');
     if (source !== this.source || namesSignature !== this.namesSignature) {
       this.prepare(source, names, mapped);
       this.namesSignature = namesSignature;
     }
-    const w = Math.max(1, this.host.clientWidth);
-    const h = Math.max(1, this.host.clientHeight);
+    const w = Math.max(1, Math.min(320, this.host.clientWidth));
+    const h = Math.max(1, Math.min(180, this.host.clientHeight));
     const signature = JSON.stringify([w, h, health]);
     if (signature === this.changes) return;
     this.changes = signature;
-    this.renderer.setSize(w, h, false);
+    this.target.setSize(w, h);
+    this.canvas.width = w;
+    this.canvas.height = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     for (const [part, meshes] of this.partMeshes) {
@@ -99,7 +104,28 @@ class ConditionModel {
       const tint = value <= 35 ? this.brackets[0] : value <= 65 ? this.brackets[1] : value < 95 ? this.brackets[2] : null;
       for (const { mesh, original } of meshes) mesh.material = tint ?? original;
     }
-    this.renderer.render(this.scene, this.camera);
+    const context = this.canvas.getContext('2d');
+    if (!context) return;
+    const target = renderer.getRenderTarget();
+    const alpha = renderer.getClearAlpha();
+    renderer.getClearColor(this.background);
+    try {
+      renderer.setRenderTarget(this.target);
+      renderer.setClearColor(0, 0);
+      renderer.clear();
+      renderer.render(this.scene, this.camera);
+      renderer.readRenderTargetPixels(this.target, 0, 0, w, h, this.pixels);
+    } finally {
+      renderer.setRenderTarget(target);
+      renderer.setClearColor(this.background, alpha);
+    }
+    const image = context.createImageData(w, h);
+    const stride = w * 4;
+    for (let row = 0; row < h; row++) {
+      const start = (h - 1 - row) * stride;
+      image.data.set(this.pixels.subarray(start, start + stride), row * stride);
+    }
+    context.putImageData(image, 0, 0);
   }
 
   private prepare(source: Object3D, partNames: string[], mapped?: Partial<Record<string, Object3D>>): void {
@@ -139,6 +165,8 @@ class ConditionModel {
 
 export class HUD {
   readonly scene = required('scene');
+  private readonly compass = required('compass-ruler');
+  private renderer?: WebGLRenderer;
   private readonly title = required('title-screen');
   private readonly flight = required('flight-hud');
   private readonly notice = required('notice');
@@ -189,6 +217,9 @@ export class HUD {
 
   constructor() {
     document.addEventListener('click', this.onClick);
+    document.querySelectorAll<HTMLSelectElement>('[data-setting]').forEach((select) => {
+      select.addEventListener('change', () => this.emit(select.dataset.setting ?? '', select.value));
+    });
     document.addEventListener('keydown', (event) => {
       if (this.active || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.code === 'KeyH' || (event.code === 'Escape' && !this.helpPanel.hidden)) {
@@ -203,6 +234,29 @@ export class HUD {
         this.toggleConsole();
       }
     });
+  }
+
+  attachRenderer(renderer: WebGLRenderer) {
+    this.renderer = renderer;
+  }
+
+  updateSetting(name: string, value: string) {
+    document.querySelectorAll<HTMLSelectElement>('[data-setting="' + name + '"]').forEach((select) => {
+      select.value = value;
+    });
+  }
+
+  setLayout(layout: KeyboardLayout) {
+    this.updateSetting('layout', layout);
+    const map = bindings[layout];
+    document.querySelectorAll<HTMLElement>('[data-bind]').forEach((label) => {
+      const key = label.dataset.bind as keyof typeof map;
+      displayText(label, map[key].toUpperCase());
+    });
+  }
+
+  updateCompass(heading: number) {
+    this.compass.style.backgroundPositionX = -heading * 1.4 + 'px';
   }
 
   get started(): boolean { return this.active; }
@@ -414,7 +468,7 @@ export class HUD {
   private renderConditionModel(): void {
     const source = this.detailSource;
     this.detail.hidden = !this.detailVisible || !source || this.detailUnavailable;
-    if (this.detail.hidden || !source || !this.state) return;
+    if (this.detail.hidden || !source || !this.state || !this.renderer) return;
     if (!this.detailRenderer) {
       try {
         this.detailRenderer = new ConditionModel(this.detail);
@@ -424,7 +478,7 @@ export class HUD {
         return;
       }
     }
-    this.detailRenderer.update(source, this.state.parts ?? {}, this.detailParts);
+    this.detailRenderer.update(this.renderer, source, this.state.parts ?? {}, this.detailParts);
   }
 
   private drawMap(state: HUDState): void {
