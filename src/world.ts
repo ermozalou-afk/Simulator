@@ -1,11 +1,13 @@
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
   ConeGeometry, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2, Group,
-  HemisphereLight, IcosahedronGeometry,
+  HemisphereLight, IcosahedronGeometry, MeshDepthMaterial, RGBADepthPacking,
   InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
-  PlaneGeometry, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace, Vector3,
+  PlaneGeometry, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace, Vector2, Vector3,
 } from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { detailTerrain, Ocean, type TerrainLighting } from './scenery'
+import { touchdownMark, type TextureLibrary } from './textures'
 
 const sunOffset = new Vector3(-260, 205, -335)
 const seaLevel = -3
@@ -284,8 +286,8 @@ function addTreeMeshes(trees: Tree[]) {
   const trunkBatch = new InstancedMesh(treeTrunk, bark, trees.length)
   const pineTrees = trees.filter(t => t.type === 'pine' || t.type === 'snow')
   const broadTrees = trees.filter(t => t.type === 'jungle' || t.type === 'broadleaf')
-  const pineBatch = pineTrees.length ? new InstancedMesh(treePine, leafMaterial, pineTrees.length * 2) : undefined
-  const broadBatch = broadTrees.length ? new InstancedMesh(treeBroad, leafMaterial, broadTrees.length * 2) : undefined
+  const pineBatch = pineTrees.length ? new InstancedMesh(treePine, leafMaterial, pineTrees.length * 3) : undefined
+  const broadBatch = broadTrees.length ? new InstancedMesh(treeBroad, leafMaterial, broadTrees.length * 3) : undefined
   const matrixAt = (batch: InstancedMesh, index: number, x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
     transform.position.set(x, y, z)
     transform.scale.set(sx, sy, sz)
@@ -298,21 +300,26 @@ function addTreeMeshes(trees: Tree[]) {
   if (pineBatch) pineTrees.forEach((tree, index) => {
     const { x, y, z, size, type } = tree
     const baseColor = type === 'snow' ? treePalette.pine : treePalette[type]
-    matrixAt(pineBatch, index * 2, x, y + size * .58, z, size * .27, size * .72, size * .27)
-    pineBatch.setColorAt(index * 2, color.copy(baseColor).multiplyScalar(.84 + .24 * hash(Math.floor(x), Math.floor(z))))
-    matrixAt(pineBatch, index * 2 + 1, x, y + size * .86, z, size * .19, size * .65, size * .19)
-    pineBatch.setColorAt(index * 2 + 1, color.copy(treePalette[type]).multiplyScalar(1.02))
+    matrixAt(pineBatch, index * 3, x, y + size * .58, z, size * .27, size * .72, size * .27)
+    pineBatch.setColorAt(index * 3, color.copy(baseColor).multiplyScalar(.84 + .24 * hash(Math.floor(x), Math.floor(z))))
+    matrixAt(pineBatch, index * 3 + 1, x, y + size * .86, z, size * .19, size * .65, size * .19)
+    pineBatch.setColorAt(index * 3 + 1, color.copy(treePalette[type]).multiplyScalar(1.02))
+    matrixAt(pineBatch, index * 3 + 2, x, y + size * .72, z, size * .237, size * .68, size * .237)
+    pineBatch.setColorAt(index * 3 + 2, color.copy(baseColor).multiplyScalar(.96))
   })
   if (broadBatch) broadTrees.forEach((tree, index) => {
     const { x, y, z, size, type } = tree
     const dark = .77 + hash(Math.floor(z), Math.floor(x)) * .34
-    matrixAt(broadBatch, 2 * index, x, y + size * .78, z, size * .32, size * .28, size * .30)
-    broadBatch.setColorAt(2 * index, color.copy(treePalette[type]).multiplyScalar(dark))
-    matrixAt(broadBatch, 2 * index + 1, x + size * .15, y + size * .96, z - size * .07, size * .24, size * .24, size * .21)
-    broadBatch.setColorAt(2 * index + 1, color.multiplyScalar(1.13))
+    matrixAt(broadBatch, 3 * index, x, y + size * .78, z, size * .32, size * .28, size * .30)
+    broadBatch.setColorAt(3 * index, color.copy(treePalette[type]).multiplyScalar(dark))
+    matrixAt(broadBatch, 3 * index + 1, x + size * .15, y + size * .96, z - size * .07, size * .24, size * .24, size * .21)
+    broadBatch.setColorAt(3 * index + 1, color.multiplyScalar(1.13))
+    matrixAt(broadBatch, 3 * index + 2, x - size * .18, y + size * .83, z + size * .08, size * .20, size * .19, size * .23)
+    broadBatch.setColorAt(3 * index + 2, color.copy(treePalette[type]).multiplyScalar(dark * .92))
   })
   for (const batch of [trunkBatch, pineBatch, broadBatch]) {
     if (!batch) continue
+    if (batch !== trunkBatch) batch.customDepthMaterial = foliageDepth
     batch.castShadow = true
     batch.receiveShadow = true
     group.add(batch)
@@ -322,50 +329,10 @@ function addTreeMeshes(trees: Tree[]) {
 
 const fogColor = '#a4bfce'
 
-function waterSurface() {
-  const material = new ShaderMaterial({
-    side: DoubleSide,
-    uniforms: { time: { value: 0 }, fogTint: { value: new Color(fogColor) }, sunDirection: { value: sunOffset.clone().normalize() }, daylight: { value: 1 } },
-    vertexShader: `
-      varying vec3 worldPos;
-      void main() {
-        vec4 world = modelMatrix * vec4(position, 1.0);
-        worldPos = world.xyz;
-        gl_Position = projectionMatrix * viewMatrix * world;
-      }
-    `,
-    fragmentShader: `
-      uniform float time;
-      uniform vec3 fogTint;
-      uniform vec3 sunDirection;
-      uniform float daylight;
-      varying vec3 worldPos;
-      void main() {
-        vec3 eye = cameraPosition - worldPos;
-        float dist = length(eye);
-        float edge = 1.0 - smoothstep(.12, .96, abs(normalize(eye).y));
-        float waves = sin(worldPos.x * .21 + worldPos.z * .39 + time * .84);
-        waves += sin(worldPos.x * .53 - worldPos.z * .13 + time * .52) * .51;
-        float ripple = sin(worldPos.z * .72 + waves * .75 + time * .93);
-        float fade = 1.0 - smoothstep(90.0, 2100.0, dist);
-        vec3 water = mix(vec3(.026, .18, .24), vec3(.13, .37, .44), edge);
-        water += vec3(.074, .13, .119) * (waves * .17 + ripple * .13) * fade;
-        float glint = pow(max(0.0, dot(normalize(vec3(-eye.x, abs(eye.y), -eye.z)), sunDirection)), 13.0);
-        water += vec3(.13, .095, .045) * glint;
-        water = mix(water * daylight, fogTint, 1.0 - exp(-dist * dist * .000000041));
-        gl_FragColor = vec4(water, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
-  })
-  const mesh = new Mesh(new PlaneGeometry(16000, 16000, 1, 1), material)
-  mesh.rotation.x = -Math.PI / 2
-  mesh.position.y = seaLevel
-  return mesh
-}
-
 function cloudLayer() {
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 384
+  const shadeContext = canvas.getContext('2d')
   const points: number[] = [], offsets: number[] = [], uv: number[] = [], indices: number[] = []
   for (let cluster = 0; cluster < 44; cluster++) {
     const cx = (hash(cluster, 103) - .5) * 11500
@@ -378,6 +345,15 @@ function cloudLayer() {
       const y = cy + hash(cluster, j + 93) * 74
       const width = 115 + hash(cluster, j + 17) * 215
       const height = 50 + hash(cluster, j + 89) * 125
+      if (shadeContext) {
+        const sx = (x / 11500 + .5) * canvas.width, sz = (z / 12750 + .5) * canvas.height
+        const radius = width / 11500 * canvas.width * .79
+        const shade = shadeContext.createRadialGradient(sx, sz, 0, sx, sz, radius)
+        shade.addColorStop(0, 'rgba(255,255,255,.32)')
+        shade.addColorStop(1, 'rgba(255,255,255,0)')
+        shadeContext.fillStyle = shade
+        shadeContext.fillRect(sx - radius, sz - radius, radius * 2, radius * 2)
+      }
       const i = points.length / 3
       for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]]) {
         points.push(x, y, z)
@@ -394,7 +370,7 @@ function cloudLayer() {
   geometry.setIndex(indices)
   const material = new ShaderMaterial({
     transparent: true, depthWrite: false, side: DoubleSide,
-    uniforms: { cloudTint: { value: new Color(0xffffff) }, cloudDaylight: { value: 1 } },
+    uniforms: { cloudTint: { value: new Color(0xffffff) }, cloudDaylight: { value: 1 }, cloudSun: { value: sunOffset.clone().normalize() }, cloudTime: { value: 0 } },
     vertexShader: `
       attribute vec2 offset;
       varying vec2 cloudUv;
@@ -402,7 +378,7 @@ function cloudLayer() {
       varying vec3 center;
       void main() {
         cloudUv = uv;
-        center = position;
+        center = (modelMatrix * vec4(position, 1.0)).xyz;
         vec4 viewPos = modelViewMatrix * vec4(position, 1.0);
         range = length(viewPos.xyz);
         viewPos.xy += offset;
@@ -415,13 +391,30 @@ function cloudLayer() {
       varying vec3 center;
       uniform vec3 cloudTint;
       uniform float cloudDaylight;
+      uniform vec3 cloudSun;
+      uniform float cloudTime;
+      float cloudNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(fract(sin(dot(i,vec2(12.9898,78.233)))*43758.5453),
+                       fract(sin(dot(i+vec2(1.0,0.0),vec2(12.9898,78.233)))*43758.5453), f.x),
+                   mix(fract(sin(dot(i+vec2(0.0,1.0),vec2(12.9898,78.233)))*43758.5453),
+                       fract(sin(dot(i+vec2(1.0,1.0),vec2(12.9898,78.233)))*43758.5453), f.x), f.y);
+      }
       void main() {
         vec2 p = (cloudUv - .5) * 2.0;
-        float ripple = sin(p.x * 8.0 + center.x) * cos(p.y * 6.0 + center.z);
-        float density = 1.0 - smoothstep(.12, 1.0, length(p) + ripple * .072);
-        float opacity = density * .66 * smoothstep(85.0, 245.0, range) * (1.0 - smoothstep(3900.0, 7800.0, range));
-        vec3 haze = mix(vec3(.63, .73, .78), vec3(.98, .988, .975), smoothstep(-.8, .70, p.y));
-        gl_FragColor = vec4(haze * cloudTint * cloudDaylight, opacity);
+        vec2 samplePoint = p + center.xz * .039 + vec2(cloudTime * .003, 0.0);
+        float billow = cloudNoise(samplePoint * 3.8) * .19 + cloudNoise(samplePoint * 9.6) * .09
+          + cloudNoise(samplePoint * 21.3) * .055;
+        float density = 1.0 - smoothstep(.20, .98, length(p * vec2(.89, 1.0)) + billow - .17);
+        float opacity = density * .74 * smoothstep(85.0, 245.0, range) * (1.0 - smoothstep(3900.0, 7800.0, range));
+        vec3 viewRay = normalize(center - cameraPosition);
+        float facingSun = pow(max(0.0, dot(viewRay, cloudSun)), 7.0);
+        float rim = density * (1.0 - density) * facingSun;
+        vec3 base = mix(vec3(.47, .55, .66) * mix(vec3(1.0), cloudTint, .78), vec3(.96,.97,.99),
+                        smoothstep(-.8, .70, p.y + billow - .12));
+        gl_FragColor = vec4((base + rim * cloudTint * .68) * cloudDaylight, opacity);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
@@ -429,7 +422,32 @@ function cloudLayer() {
   })
   const clouds = new Mesh(geometry, material)
   clouds.frustumCulled = false
-  return clouds
+  const shade = new CanvasTexture(canvas)
+  shade.flipY = false
+  return { mesh: clouds, shade }
+}
+
+const windTime = { value: 0 }
+const foliageDepth = new MeshDepthMaterial({ depthPacking: RGBADepthPacking })
+function swayFoliage(shader: Parameters<MeshStandardMaterial['onBeforeCompile']>[0]) {
+  shader.uniforms.windTime = windTime
+  shader.vertexShader = 'uniform float windTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+    #include <begin_vertex>
+    #ifdef USE_INSTANCING
+      vec2 windSeed = instanceMatrix[3].xz;
+      float gust = sin(windTime * 1.55 + dot(windSeed, vec2(.014, .009)))
+        + .28 * sin(windTime * 3.1 + (windSeed.x - windSeed.y) * .04);
+      transformed.xz += vec2(.84,-.54) * gust * (.030 + .051 * max(position.y, 0.0));
+    #endif
+  `)
+}
+foliageDepth.onBeforeCompile = swayFoliage
+leafMaterial.onBeforeCompile = (shader) => {
+  swayFoliage(shader)
+  shader.vertexShader = 'varying float crownOcclusion;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+    '#include <begin_vertex>\ncrownOcclusion = smoothstep(.10,.82,length(position.xz)) * .45 + (position.y + 1.0) * .18;')
+  shader.fragmentShader = 'varying float crownOcclusion;\n' + shader.fragmentShader.replace('#include <color_fragment>',
+    '#include <color_fragment>\ndiffuseColor.rgb *= .70 + .34 * clamp(crownOcclusion,0.0,1.0);')
 }
 
 const asphalt = new MeshStandardMaterial({ color: '#444b47', roughness: .91 })
@@ -471,8 +489,14 @@ export class World {
   readonly ambientLight = new HemisphereLight('#d9e8ff', '#79765d', 1.25)
   private readonly windsock = new Group()
   private readonly terrainMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 1 })
-  private readonly water = waterSurface()
-  private readonly clouds = cloudLayer()
+  private readonly ocean = new Ocean(renderedHeight, seaLevel)
+  private readonly cloudSystem = cloudLayer()
+  private readonly clouds = this.cloudSystem.mesh
+  private readonly terrainLighting: TerrainLighting = {
+    cloudMap: { value: this.cloudSystem.shade }, cloudProjection: { value: new Vector2() },
+    cloudOffset: { value: new Vector2() }, cloudStrength: { value: .22 }, detail: { value: 1 },
+  }
+  private readonly windowLight = { value: 0 }
   private distantTerrain?: Mesh
   private pendingChunks: Tile[] = []
   private readonly fog: FogExp2
@@ -481,10 +505,11 @@ export class World {
   private lastX = Infinity
   private lastZ = Infinity
 
-  constructor(scene: Scene) {
+  constructor(scene: Scene, private readonly textures?: TextureLibrary) {
     this.fog = new FogExp2(fogColor, .00019)
     scene.fog = this.fog
-    scene.add(this.water, this.clouds, this.ground, this.landmarks)
+    scene.add(this.ocean.group, this.clouds, this.ground, this.landmarks)
+    this.applyMaterials()
     this.sunlight.position.set(-260, 205, -335)
     this.sunlight.castShadow = true
     this.sunlight.shadow.mapSize.set(2048, 2048)
@@ -498,12 +523,43 @@ export class World {
     this.update(this.locations.spawn, 0)
   }
 
+  private applyMaterials() {
+    const textures = this.textures
+    if (!textures) return
+    asphalt.color.set('#828985')
+    apronMaterial.color.set('#938b7c')
+    concrete.color.set('#b4b1a6')
+    roofMetal.color.set('#83989f')
+    textures.apply(asphalt, 'asphalt', .68)
+    textures.apply(apronMaterial, 'concrete', .65)
+    textures.apply(concrete, 'concrete', .7)
+    textures.apply(roofMetal, 'corrugated', .7)
+    textures.apply(door, 'corrugated', .8)
+    textures.apply(blueGlass, 'glass', .07)
+    blueGlass.onBeforeCompile = shader => {
+      shader.uniforms.windowLight = this.windowLight
+      shader.fragmentShader = 'uniform float windowLight;\n' + shader.fragmentShader.replace('#include <emissivemap_fragment>', `
+        #include <emissivemap_fragment>
+        vec2 inset = vMapUv + normalize(vViewPosition).xy * .094;
+        vec2 windowCell = fract(inset * vec2(3.0, 2.0));
+        float pane = smoothstep(.07,.13,windowCell.x) * (1.0-smoothstep(.86,.95,windowCell.x))
+          * smoothstep(.08,.15,windowCell.y) * (1.0-smoothstep(.80,.95,windowCell.y));
+        float room = .22 + .48 * sin(floor(inset.x * 3.0) * 3.12 + .8) * .5 + .31 * inset.y;
+        totalEmissiveRadiance += vec3(1.0,.62,.29) * pane * room * windowLight * 1.65;
+      `)
+    }
+    detailTerrain(this.terrainMaterial, textures, this.terrainLighting)
+  }
+
   setAtmosphere(fog: Color, sun: Vector3, tint: Color, lamps: number) {
     this.fog.color.copy(fog)
     this.lightLevel = lamps
-    this.water.material.uniforms.fogTint.value.copy(fog)
-    this.water.material.uniforms.sunDirection.value.copy(sun)
-    this.water.material.uniforms.daylight.value = 1 - lamps * .81
+    this.ocean.setAtmosphere(fog, sun, tint, lamps)
+    this.windowLight.value = lamps
+    const projection = 580 / Math.max(sun.y, .23)
+    this.terrainLighting.cloudProjection.value.set(sun.x * projection, sun.z * projection)
+    this.terrainLighting.cloudStrength.value = .23 * (1 - lamps * .64)
+    this.clouds.material.uniforms.cloudSun.value.copy(sun)
     this.clouds.material.uniforms.cloudTint.value.copy(tint)
     this.clouds.material.uniforms.cloudDaylight.value = 1 - lamps * .69
   }
@@ -511,6 +567,8 @@ export class World {
   setGraphicsDetail(detail: number) {
     if (this.detail === detail) return
     this.detail = detail
+    this.terrainLighting.detail.value = detail
+    this.ocean.setDetail(detail)
     this.lastX = Infinity
   }
 
@@ -579,7 +637,8 @@ export class World {
             if (crossesEllipsoid(from, to, radius, x, y + size * .52, z, size * .23, size * .30, size * .23)
               || crossesEllipsoid(from, to, radius, x, y + size * .78, z, size * .15, size * .34, size * .15)) return true
           } else if (crossesEllipsoid(from, to, radius, x, y + size * .78, z, size * .32, size * .28, size * .30)
-            || crossesEllipsoid(from, to, radius, x + size * .15, y + size * .96, z - size * .07, size * .24, size * .24, size * .21)) return true
+            || crossesEllipsoid(from, to, radius, x + size * .15, y + size * .96, z - size * .07, size * .24, size * .24, size * .21)
+            || crossesEllipsoid(from, to, radius, x - size * .18, y + size * .83, z + size * .08, size * .20, size * .19, size * .23)) return true
         }
       }
     }
@@ -593,11 +652,12 @@ export class World {
     }
     this.windsock.rotation.y = Math.atan2(-this.windDirection.z, this.windDirection.x) + Math.sin(elapsed * 1.9) * .16
     this.windsock.rotation.z = -.16 + Math.sin(elapsed * 3.2) * .07
-    this.water.material.uniforms.time.value = elapsed
-    this.water.position.x = position.x
-    this.water.position.z = position.z
-    this.clouds.position.x = elapsed * .6 + Math.round(position.x / 9000) * 9000
-    this.clouds.position.z = elapsed * -.22 + Math.round(position.z / 9000) * 9000
+    windTime.value = elapsed
+    this.ocean.update(position, elapsed)
+    this.clouds.material.uniforms.cloudTime.value = elapsed
+    this.clouds.position.x = elapsed * this.windDirection.x * 2.2 + Math.round(position.x / 9000) * 9000
+    this.clouds.position.z = elapsed * this.windDirection.z * 2.2 + Math.round(position.z / 9000) * 9000
+    this.terrainLighting.cloudOffset.value.set(this.clouds.position.x, this.clouds.position.z)
     const distantX = Math.round(position.x / 2400) * 2400
     const distantZ = Math.round(position.z / 2400) * 2400
     if (!this.distantTerrain || this.distantTerrain.position.x !== distantX || this.distantTerrain.position.z !== distantZ) {
@@ -814,6 +874,8 @@ export class World {
       this.flat(x, y + .049, z + d, .41, 15, marking)
     }
     if (labels) {
+      const rubber = new MeshBasicMaterial({ map: touchdownMark(), transparent: true, depthWrite: false })
+      for (const end of [-1, 1]) this.flat(x, y + .045, z + end * (length / 2 - 144), 10, 160, rubber)
       for (const end of [-1, 1]) {
         const canvas = document.createElement('canvas')
         canvas.width = 128
@@ -900,6 +962,8 @@ export class World {
     this.flat(-253, 2.022, 145, 10, 168, asphalt)
     const brick = new MeshStandardMaterial({ color: '#935e4b', roughness: 1 })
     const plaster = new MeshStandardMaterial({ color: '#b3ad94', roughness: .98 })
+    this.textures?.apply(brick, 'brick', .72)
+    this.textures?.apply(plaster, 'concrete', .54)
     for (let row = 0; row < 3; row++) {
       for (let col = 0; col < 5; col++) {
         const x = -355 + col * 36, z = 85 + row * 50
@@ -940,6 +1004,7 @@ export class World {
       outerX, yOuter, z - halfWidth, outerX, yOuter, z + halfWidth,
       innerX, yInner, z - halfWidth, innerX, yInner, z + halfWidth,
     ]), 3))
+    rampGeometry.setAttribute('uv', new BufferAttribute(new Float32Array([0, 0, 0, 1, 4, 0, 4, 1]), 2))
     rampGeometry.setIndex([0, 1, 2, 1, 3, 2])
     rampGeometry.computeVertexNormals()
     const ramp = new Mesh(rampGeometry, concrete)

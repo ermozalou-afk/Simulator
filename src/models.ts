@@ -1,22 +1,23 @@
 import {
   BoxGeometry,
   BufferGeometry,
-  CanvasTexture,
+  CanvasTexture, CircleGeometry,
   Color,
   CylinderGeometry,
   DoubleSide,
   Float32BufferAttribute,
   Group,
   Mesh,
-  MeshStandardMaterial,
+  MeshStandardMaterial, MeshPhysicalMaterial,
   PlaneGeometry,
   SphereGeometry,
-  SRGBColorSpace,
+  SRGBColorSpace, ShaderMaterial, MathUtils,
   Vector3,
   type Material,
   type Object3D,
 } from 'three';
-import { aircraftSpecs, type AircraftId } from './flight';
+import { aircraftSpecs, type AircraftId, type AircraftSpec } from './flight';
+import type { TextureLibrary } from './textures';
 
 type Profile = {
   width: number;
@@ -55,15 +56,23 @@ const blackRubber = material(0x22262b, .03, .86);
 const bareMetal = material(0x8c98a4, .45, .40);
 const darkSteel = material(0x354152, .36, .51);
 const propMaterial = material(0x222a32, .25, .48);
-const propTipMaterial = material(0xe4c087);
-const glassMaterial = new MeshStandardMaterial({
-  color: 0x567b91, metalness: .28, roughness: .18, transparent: true, opacity: .43, side: DoubleSide,
+let textures: TextureLibrary | undefined;
+const glassMaterial = new MeshPhysicalMaterial({
+  color: 0x769db4, metalness: .16, roughness: .16, transparent: true, opacity: .57, side: DoubleSide,
+  clearcoat: .91, clearcoatRoughness: .11, envMapIntensity: 1.35,
   depthWrite: false,
 });
 const darkWindow = material(0x284959, .27, .23);
 const navRed = new MeshStandardMaterial({ color: 0xc3262e, emissive: 0x8a1117, emissiveIntensity: .72 });
 const navGreen = new MeshStandardMaterial({ color: 0x55d691, emissive: 0x277455, emissiveIntensity: .74 });
 const navWhite = new MeshStandardMaterial({ color: 0xdde8ec, emissive: 0x95b2cc, emissiveIntensity: .4 });
+
+export function configureModelTextures(library: TextureLibrary) {
+  textures = library;
+  library.apply(blackRubber, 'rubber', .87);
+  library.apply(bareMetal, 'aluminum', .51);
+  library.apply(darkSteel, 'aluminum', .22);
+}
 
 function addMesh(parent: Object3D, geometry: BufferGeometry, surface: Material, x = 0, y = 0, z = 0) {
   const mesh = new Mesh(geometry, surface);
@@ -106,17 +115,20 @@ type Ring = [z: number, radiusX: number, radiusY: number, y?: number];
 function loft(rings: Ring[], segments = 22, capped = true) {
   const vertices: number[] = [];
   const triangles: number[] = [];
+  const uvs: number[] = [];
+  const stride = segments + 1;
   for (const [z, rx, ry, center = 0] of rings) {
-    for (let angle = 0; angle < segments; angle++) {
+    for (let angle = 0; angle <= segments; angle++) {
       const t = angle * Math.PI * 2 / segments;
       vertices.push(Math.cos(t) * rx, center + Math.sin(t) * ry, z);
+      uvs.push(angle / segments, (z - rings[0][0]) * .31);
     }
   }
   for (let row = 0; row < rings.length - 1; row++) {
     for (let angle = 0; angle < segments; angle++) {
-      const current = row * segments + angle;
-      const next = row * segments + (angle + 1) % segments;
-      triangles.push(current, next, current + segments, next, next + segments, current + segments);
+      const current = row * stride + angle;
+      const next = current + 1;
+      triangles.push(current, next, current + stride, next, next + stride, current + stride);
     }
   }
   if (capped) {
@@ -124,17 +136,28 @@ function loft(rings: Ring[], segments = 22, capped = true) {
     const last = rings[rings.length - 1];
     const frontCenter = vertices.length / 3;
     const rearCenter = frontCenter + 1;
-    const rearRing = (rings.length - 1) * segments;
+    const rearRing = (rings.length - 1) * stride;
     vertices.push(0, first[3] ?? 0, first[0], 0, last[3] ?? 0, last[0]);
+    uvs.push(.5, 0, .5, (last[0] - first[0]) * .31);
     for (let angle = 0; angle < segments; angle++) {
-      const next = (angle + 1) % segments;
+      const next = angle + 1;
       triangles.push(frontCenter, next, angle, rearCenter, rearRing + angle, rearRing + next);
     }
   }
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
   geometry.setIndex(triangles);
   geometry.computeVertexNormals();
+  const normals = geometry.getAttribute('normal');
+  const normal = new Vector3();
+  for (let row = 0; row < rings.length; row++) {
+    const first = row * stride, last = first + segments;
+    normal.set(normals.getX(first) + normals.getX(last), normals.getY(first) + normals.getY(last),
+      normals.getZ(first) + normals.getZ(last)).normalize();
+    normals.setXYZ(first, normal.x, normal.y, normal.z);
+    normals.setXYZ(last, normal.x, normal.y, normal.z);
+  }
   return geometry;
 }
 
@@ -143,6 +166,7 @@ type AirfoilStation = [span: number, height: number, lead: number, chord: number
 function airfoil(stations: AirfoilStation[], side: number) {
   const vertices: number[] = [];
   const indices: number[] = [];
+  const uvs: number[] = [];
   const samples = 14;
   for (const [span, height, lead, chord, thickness] of stations) {
     for (let angle = 0; angle < samples; angle++) {
@@ -151,6 +175,7 @@ function airfoil(stations: AirfoilStation[], side: number) {
       const camber = Math.sin(fraction * Math.PI) * thickness * .17;
       const curve = Math.sin(t) * thickness * (1.19 - fraction * .48);
       vertices.push(span * side, height + camber + curve, lead + fraction * chord);
+      uvs.push(span * .38, (lead + fraction * chord) * .4);
     }
   }
   for (let row = 0; row < stations.length - 1; row++) {
@@ -165,6 +190,7 @@ function airfoil(stations: AirfoilStation[], side: number) {
   }
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
+  geometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
   return geometry;
@@ -198,21 +224,36 @@ function decal(parent: Group, text: string, side: number, x: number, y: number, 
   mesh.renderOrder = 2;
 }
 
+type AircraftPose = {
+  pitchInput: number;
+  rollInput: number;
+  yawInput: number;
+  pitch: number;
+  altitude: number;
+  gear: number;
+  lamps: number;
+};
+
+const restingPose: AircraftPose = { pitchInput: 0, rollInput: 0, yawInput: 0, pitch: 0, altitude: 0, gear: 1, lamps: .32 };
+
 export type AircraftVisual = {
   group: Group;
   parts: Partial<Record<string, Object3D>>;
   cockpitEye: Vector3;
   setCockpitView(active: boolean): void;
-  animate(speed: number, throttle: number, time: number): void;
+  exhausts: readonly Vector3[];
+  animate(speed: number, throttle: number, time: number, pose?: AircraftPose): void;
 };
 
 export function makeAircraftVisual(key: AircraftId): AircraftVisual {
   const profile = profiles[key];
-  const { span, length, gearHeight } = aircraftSpecs[key];
+  const spec: AircraftSpec = aircraftSpecs[key];
+  const { span, length, gearHeight } = spec;
   const group = new Group();
   const { width, wingHeight, sweep, engines, floats, fighter, twinTail } = profile;
   const halfSpan = span / 2, halfLength = length / 2;
   const paint = material(profile.paint, .26, .39);
+  textures?.apply(paint, 'paint', .44);
   const accent = material(profile.accent, .23, .42);
   const highlight = material(new Color(profile.accent).lerp(new Color(0xfaf0d7), .38).getHex(), .24, .45);
   const dashboardSurface = material(0x232e37, .1, .67);
@@ -221,6 +262,42 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
     parts[name] = addComponent(group, name);
   }
   const props: Object3D[] = [];
+  const propBlades: Group[] = [];
+  const propDiscs: Mesh[] = [];
+  const exhausts: Vector3[] = [];
+  const ailerons: Object3D[] = [], elevators: Object3D[] = [], rudders: Object3D[] = [];
+  const needles: Object3D[] = [];
+  const positionLights: MeshStandardMaterial[] = [];
+  const bladeFinish = propMaterial.clone();
+  bladeFinish.transparent = true;
+  const discFinish = new ShaderMaterial({
+    transparent: true, depthWrite: false, side: DoubleSide,
+    uniforms: { opacity: { value: 0 } },
+    vertexShader: `
+      varying vec2 discUv;
+      void main() {
+        discUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float opacity;
+      varying vec2 discUv;
+      void main() {
+        float radius = length((discUv - .5) * 2.0);
+        float falloff = smoothstep(.08,.27,radius) * (1.0-smoothstep(.88,1.0,radius));
+        float blur = .66 + .11 * cos(radius * 40.0) + .13 * smoothstep(.78,.93,radius);
+        gl_FragColor = vec4(vec3(.25,.28,.31) + vec3(.16,.12,.04) * smoothstep(.83,.96,radius), falloff * opacity * blur);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
+  });
+  function lightFinish(base: MeshStandardMaterial) {
+    const finish = base.clone();
+    positionLights.push(finish);
+    return finish;
+  }
   const wheels: Object3D[] = [];
   const canopyObjects: Object3D[] = [];
   const belly = fighter ? .45 : Math.min(.93, width * .94);
@@ -263,8 +340,11 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
     dial.rotation.x = Math.PI / 2;
     const face = addMesh(parts.cockpit, new CylinderGeometry(.068, .068, .027, 16), dashboardSurface, dial.position.x, dial.position.y, dial.position.z + .015);
     face.rotation.x = Math.PI / 2;
-    const pointer = box(parts.cockpit, navWhite, [face.position.x, face.position.y + .012, face.position.z + .017], [.005, .065, .008]);
-    pointer.rotation.z = .64 + offset;
+    const pointer = new Group();
+    pointer.position.set(face.position.x, face.position.y, face.position.z + .019);
+    box(pointer, navWhite, [0, .020, 0], [.006, .060, .008]);
+    parts.cockpit.add(pointer);
+    needles.push(pointer);
   }
   for (const side of [-1, 1]) {
     strut(parts.cockpit, paint, new Vector3(side * width * .47, cabinHeight * .79, canopyFront * .93),
@@ -301,14 +381,20 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
       [halfSpan * .991, wingHeight + .28, tipLead + .06, outerChord * .90, .041],
       [halfSpan, wingHeight + .30, tipLead + outerChord * .30, .035, .012],
     ], side), accent);
-    const wingLight = ellipsoid(wing, side < 0 ? navRed : navGreen,
+    const wingLight = ellipsoid(wing, lightFinish(side < 0 ? navRed : navGreen),
       [side * wingTip * 1.03, wingHeight + .28, tipLead + outerChord * .35], [.12, .07, .15]);
     wingLight.castShadow = false;
-    addMesh(parts.controls, airfoil([
-      [halfSpan * .60, wingHeight + .14, wingLead + (tipLead - wingLead) * .58 + (rootChord + outerChord) * .48, .13, .022],
-      [wingTip * .95, wingHeight + .23, tipLead + outerChord * .97, .15, .022],
-      [wingTip, wingHeight + .25, tipLead + outerChord * .96, .07, .008],
-    ], side), highlight);
+    const hinge = new Group();
+    hinge.position.set(side * halfSpan * .6, wingHeight + .14, wingLead + (tipLead - wingLead) * .58 + (rootChord + outerChord) * .48);
+    const surface = airfoil([
+      [halfSpan * .60, wingHeight + .14, hinge.position.z, .16, .025],
+      [wingTip * .95, wingHeight + .23, tipLead + outerChord * .89, .22, .024],
+      [wingTip, wingHeight + .25, tipLead + outerChord * .88, .11, .008],
+    ], side);
+    surface.translate(-hinge.position.x, -hinge.position.y, -hinge.position.z);
+    addMesh(hinge, surface, highlight);
+    parts.controls.add(hinge);
+    ailerons.push(hinge);
     if (key === 'alder') {
       strut(wing, paint, new Vector3(.43 * side, -.39, -.22),
         new Vector3(halfSpan * .67 * side, wingHeight + .13, wingLead + rootChord * .40), .039);
@@ -322,21 +408,41 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
   const tailHeight = key === 'vela' || key === 'atlas' ? 1.83 : .33;
   const tailSpan = halfSpan * (fighter ? .43 : .37);
   for (const side of [-1, 1]) {
-    addMesh(parts.controls, airfoil([
+    const stations: AirfoilStation[] = [
       [0, tailHeight, tailLead, tailChord, .08],
       [tailSpan * .74, tailHeight + .04, tailLead + tailChord * .25, tailChord * .65, .05],
       [tailSpan, tailHeight + .08, tailLead + tailChord * .63, tailChord * .20, .026],
-    ], side), paint);
+    ];
+    addMesh(parts.controls, airfoil(stations.map(([x, y, z, chord, depth]) =>
+      [x, y, z, chord * .72, depth]), side), paint);
+    const hinge = new Group();
+    hinge.position.set(0, tailHeight, tailLead + tailChord * .72);
+    const elevator = airfoil(stations.map(([x, y, z, chord, depth]) =>
+      [x, y, z + chord * .72, chord * .28, depth * .52]), side);
+    elevator.translate(0, -hinge.position.y, -hinge.position.z);
+    addMesh(hinge, elevator, highlight);
+    parts.controls.add(hinge);
+    elevators.push(hinge);
   }
   for (const side of twinTail ? [-1, 1] : [0]) {
-    const fin = addMesh(parts.controls, airfoil([
+    const stations: AirfoilStation[] = [
       [0, 0, tailLead - tailChord * .31, tailChord * 1.28, .10],
       [(fighter ? 1.31 : 1.45), 0, tailLead + tailChord * .20, tailChord * .72, .072],
       [(fighter ? 1.48 : 1.66), 0, tailLead + tailChord * .36, tailChord * .53, .031],
-    ], 1), accent, side * (fighter ? width * 1.23 : tailSpan * .64), .19, 0);
+    ];
+    const fin = addMesh(parts.controls, airfoil(stations.map(([x, y, z, chord, depth]) =>
+      [x, y, z, chord * .74, depth]), 1), accent, side * (fighter ? width * 1.23 : tailSpan * .64), .19, 0);
     fin.rotation.z = Math.PI / 2 - side * .15;
+    const hinge = new Group();
+    hinge.position.z = stations[0][2] + stations[0][3] * .74;
+    const rudder = airfoil(stations.map(([x, y, z, chord, depth]) =>
+      [x, y, z + chord * .74, chord * .26, depth * .58]), 1);
+    rudder.translate(0, 0, -hinge.position.z);
+    addMesh(hinge, rudder, highlight);
+    fin.add(hinge);
+    rudders.push(hinge);
   }
-  ellipsoid(parts.controls, navWhite, [0, .22, halfLength * 1.01], [.073, .058, .078]).castShadow = false;
+  ellipsoid(parts.controls, lightFinish(navWhite), [0, .22, halfLength * 1.01], [.073, .058, .078]).castShadow = false;
 
   function addProp(x: number, y: number, z: number, size: number, blades: number) {
     const hub = new Group();
@@ -344,12 +450,18 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
     parts.engine.add(hub);
     props.push(hub);
     ellipsoid(hub, accent, [0, 0, -.10], [size * .14, size * .14, size * .22]);
+    const bladesGroup = new Group();
+    hub.add(bladesGroup);
+    propBlades.push(bladesGroup);
+    const disc = addMesh(hub, new CircleGeometry(size * 1.045, 32), discFinish, 0, 0, -.014);
+    disc.castShadow = disc.receiveShadow = disc.visible = false;
+    propDiscs.push(disc);
     for (let blade = 0; blade < blades; blade++) {
       const vane = new Group();
       vane.rotation.z = blade * 2 * Math.PI / blades;
-      hub.add(vane);
-      ellipsoid(vane, propMaterial, [0, size * .51, 0], [size * .095, size * .52, size * .038]).rotation.z = -.13;
-      ellipsoid(vane, propTipMaterial, [.058 * size, size * .95, 0], [size * .060, size * .102, size * .026]);
+      bladesGroup.add(vane);
+      ellipsoid(vane, bladeFinish, [0, size * .51, 0], [size * .095, size * .52, size * .038]).rotation.z = -.13;
+      ellipsoid(vane, bladeFinish, [.058 * size, size * .95, 0], [size * .060, size * .102, size * .026]);
     }
   }
   function addEngine(x: number, y: number, z: number, radius: number, jet: boolean) {
@@ -360,6 +472,7 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
       [nacelleLength * .22, radius, radius * .95], [nacelleLength * .59, radius * .65, radius * .72],
     ], 22, !jet), paint, x, y, z);
     if (jet) {
+      exhausts.push(new Vector3(x, y, z + nacelleLength * .57));
       const intake = addMesh(parts.engine, new CylinderGeometry(radius * .77, radius * .77, .04, 22), darkSteel,
         x, y, z - nacelleLength * .548);
       intake.rotation.x = Math.PI / 2;
@@ -439,17 +552,40 @@ export function makeAircraftVisual(key: AircraftId): AircraftVisual {
   let propAngle = 0;
   let wheelAngle = 0;
   return {
-    group, parts, cockpitEye,
+    group, parts, cockpitEye, exhausts,
     setCockpitView(active) {
       for (const object of canopyObjects) object.visible = !active;
     },
-    animate(speed, throttle, time) {
+    animate(speed, throttle, time, pose = restingPose) {
       const elapsed = Math.min(.065, Math.max(0, time - previousTime));
       previousTime = time;
       propAngle += elapsed * (throttle * 49 + speed * .12);
       wheelAngle -= elapsed * speed * 2.6;
       for (const [index, prop] of props.entries()) prop.rotation.z = propAngle * (index % 2 === 0 ? 1 : -1);
       for (const wheel of wheels) wheel.rotation.x = wheelAngle;
+      const fade = MathUtils.smoothstep(throttle * .9 + speed / 220, .46, .78);
+      discFinish.uniforms.opacity.value = fade * .56;
+      bladeFinish.opacity = 1 - fade;
+      for (const disc of propDiscs) disc.visible = fade > .01;
+      for (const blade of propBlades) blade.visible = fade < .99;
+      const smoothing = 1 - Math.exp(-elapsed * 17);
+      ailerons.forEach((hinge, index) => {
+        hinge.rotation.x = MathUtils.lerp(hinge.rotation.x, pose.rollInput * (index ? -.34 : .34), smoothing);
+      });
+      for (const hinge of elevators) hinge.rotation.x = MathUtils.lerp(hinge.rotation.x, pose.pitchInput * .32, smoothing);
+      for (const hinge of rudders) hinge.rotation.x = MathUtils.lerp(hinge.rotation.x, pose.yawInput * .38, smoothing);
+      if (spec.retractableGear) {
+        parts.gear.visible = pose.gear > .035;
+        parts.gear.scale.y = .22 + pose.gear * .78;
+        parts.gear.position.y = .48 * (1 - pose.gear);
+      }
+      needles[0].rotation.z = 2.15 - MathUtils.clamp(speed / 275, 0, 1) * 4.3;
+      needles[1].rotation.z = 2.15 - MathUtils.clamp(pose.altitude / 3500, 0, 1) * 4.3;
+      needles[2].rotation.z = -pose.pitch * 2.6;
+      positionLights.forEach((surface, index) => {
+        const pulse = index === 2 && time % 1.67 < .09 ? 1.3 : 0;
+        surface.emissiveIntensity = .37 + pose.lamps * 1.85 + pulse;
+      });
     },
   };
 }

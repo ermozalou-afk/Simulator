@@ -21,6 +21,7 @@ export interface AircraftSpec {
   length: number;
   span: number;
   waterCapable?: boolean;
+  retractableGear?: boolean;
 }
 
 export const KNOTS_PER_METER_PER_SECOND = 1.943844;
@@ -50,26 +51,31 @@ export const aircraftSpecs = {
     id: 'summit', name: 'Summit 300', kind: 'turboprop', description: 'Single-engine executive turboprop with retractable gear.',
     cruiseKnots: 275, mass: 4200, wingArea: 24, maxThrust: 16100, dragCoefficient: 0.024,
     stallKnots: 77, structuralKnots: 335, loadLimit: 3.8, gearHeight: 1.55, length: 12.9, span: 15,
+    retractableGear: true,
   },
   vela: {
     id: 'vela', name: 'Vela 450', kind: 'executive', description: 'Swept-wing twin-engine business jet with a longer runway requirement.',
     cruiseKnots: 430, mass: 10200, wingArea: 38, maxThrust: 43000, dragCoefficient: 0.025,
     stallKnots: 103, structuralKnots: 485, loadLimit: 3.4, gearHeight: 1.55, length: 18.2, span: 17.3,
+    retractableGear: true,
   },
   tern: {
     id: 'tern', name: 'Tern T-6', kind: 'trainer', description: 'Two-seat military jet trainer.',
     cruiseKnots: 340, mass: 4200, wingArea: 22, maxThrust: 26500, dragCoefficient: 0.025,
     stallKnots: 87, structuralKnots: 460, loadLimit: 5.2, gearHeight: 1.55, length: 10.5, span: 10.1,
+    retractableGear: true,
   },
   kestrel: {
     id: 'kestrel', name: 'Kestrel F-12', kind: 'fighter', description: 'Compact delta-wing fighter with quick roll response.',
     cruiseKnots: 480, mass: 9600, wingArea: 34, maxThrust: 79500, dragCoefficient: 0.025,
     stallKnots: 115, structuralKnots: 710, loadLimit: 8.2, gearHeight: 1.55, length: 14.6, span: 9.2,
+    retractableGear: true,
   },
   peregrine: {
     id: 'peregrine', name: 'Peregrine F-28', kind: 'interceptor', description: 'Long, twin-engine interceptor with swept wings and twin tails.',
     cruiseKnots: 520, mass: 18500, wingArea: 47, maxThrust: 140000, dragCoefficient: 0.023,
     stallKnots: 135, structuralKnots: 780, loadLimit: 7.5, gearHeight: 1.55, length: 19.8, span: 13.6,
+    retractableGear: true,
   },
   osprey: {
     id: 'osprey', name: 'Osprey A-9', kind: 'utility', description: 'Rugged twin-boom utility aircraft for short strips.',
@@ -122,6 +128,9 @@ export class Aircraft {
   yaw = 0;
   throttle = 0;
   grounded = true;
+  gearExtension = 1;
+  private gearTarget = 1;
+  private positiveClimb = 0;
   crashed = false;
   loadFactor = 1;
   stalled = false;
@@ -193,6 +202,8 @@ export class Aircraft {
     this.throttle = 0;
     this.loadFactor = 1;
     this.grounded = true;
+    this.gearTarget = this.gearExtension = 1;
+    this.positiveClimb = 0;
     this.stalled = false;
     this.repair();
     this.syncOrientation();
@@ -213,6 +224,8 @@ export class Aircraft {
     this.roll = 0;
     this.throttle = trim.throttle;
     this.grounded = !airborne;
+    this.gearTarget = this.gearExtension = this.spec.retractableGear && airborne && point.y - rideHeight > 80 ? 0 : 1;
+    this.positiveClimb = 0;
     this.stalled = false;
     this.loadFactor = 1;
     this.syncOrientation();
@@ -280,6 +293,7 @@ export class Aircraft {
     const stallSpeed = spec.stallKnots / KNOTS_PER_METER_PER_SECOND;
     const contact = surface(this.position.x, this.position.z);
     const wasGrounded = this.grounded;
+    this.updateGear(dt, this.position.y - contact.height);
     const waterRun = wasGrounded && contact.water && spec.waterCapable;
     const density = SEA_LEVEL_DENSITY * Math.exp(-Math.max(0, this.position.y) / 8500);
     const dynamicPressure = 0.5 * density * speed * speed;
@@ -329,7 +343,7 @@ export class Aircraft {
     this.velocity.addScaledVector(this.force, dt / spec.mass);
     this.position.addScaledVector(this.velocity, dt);
     const next = surface(this.position.x, this.position.z);
-    if (this.position.y <= next.height + spec.gearHeight) {
+    if (this.position.y <= next.height + this.contactClearance) {
       this.touchDown(next);
     }
   }
@@ -400,8 +414,29 @@ export class Aircraft {
     }
   }
 
+  private get contactClearance() {
+    return this.spec.gearHeight * (.35 + .65 * this.gearExtension);
+  }
+
+  private updateGear(dt: number, altitudeAboveGround: number) {
+    if (!this.spec.retractableGear) return;
+    if (this.grounded) {
+      this.gearTarget = 1;
+      this.positiveClimb = 0;
+    } else if (this.velocity.y > .45 && altitudeAboveGround > 20) {
+      this.positiveClimb += dt;
+      if (this.positiveClimb >= 1) this.gearTarget = 0;
+    } else {
+      this.positiveClimb = 0;
+      if (this.velocity.y < -.35 && altitudeAboveGround <= 80) this.gearTarget = 1;
+    }
+    const change = this.gearTarget - this.gearExtension;
+    this.gearExtension += Math.sign(change) * Math.min(Math.abs(change), dt / 2);
+  }
+
   private touchDown(surface: { height: number; water: boolean }) {
-    this.position.y = surface.height + this.spec.gearHeight;
+    this.position.y = surface.height + this.contactClearance;
+    if (this.gearExtension < .9) { this.crash(); return; }
     const verticalImpact = Math.max(0, -this.velocity.y);
     const excessiveBank = Math.abs(this.roll) > radians(22);
     const noseFirst = this.pitch < -radians(13);
