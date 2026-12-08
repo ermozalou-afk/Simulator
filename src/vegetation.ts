@@ -36,7 +36,7 @@ export class Vegetation {
       })
       const material = this.material
       if (!material) return
-      material.alphaTest = .38
+      material.alphaTest = .23
       material.transparent = false
       material.envMapIntensity = .35
       const sway = (shader: Parameters<MeshStandardMaterial['onBeforeCompile']>[0]) => {
