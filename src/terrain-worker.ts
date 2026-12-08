@@ -1,4 +1,4 @@
-import { cellSize, renderedHeight, seaLevel, terrainGeometry, treesFor, type Tree } from './terrain-data'
+import { grassPlacements, noise, cellSize, renderedHeight, seaLevel, terrainGeometry, treesFor, woodlandCover, woodlandSpecies, type Tree } from './terrain-data'
 
 interface Tile {
   key: string
@@ -26,7 +26,12 @@ interface RasterRequest {
 }
 
 const scope = self
-scope.onmessage = ({ data }: MessageEvent<RasterRequest | { kind: 'terrain'; tile: Tile }>) => {
+scope.onmessage = ({ data }: MessageEvent<RasterRequest | { kind: 'terrain'; tile: Tile } | { kind: 'grass'; key: string; x: number; z: number; span: number; count: number }>) => {
+  if (data.kind === 'grass') {
+    const placements = grassPlacements(data.x, data.z, data.span, data.count)
+    scope.postMessage({ key: data.key, x: data.x, z: data.z, placements }, { transfer: [placements.buffer] })
+    return
+  }
   if (data.kind === 'terrain') {
     const { tile } = data
     const geo = terrainGeometry(tile.x, tile.z, tile.near)
@@ -34,7 +39,7 @@ scope.onmessage = ({ data }: MessageEvent<RasterRequest | { kind: 'terrain'; til
     const colors = geo.getAttribute('color').array as Float32Array
     const normals = geo.getAttribute('normal').array as Float32Array
     const indices = geo.getIndex()!.array as Uint16Array
-    const result: TerrainTileResult = { tile, positions, colors, normals, indices, trees: tile.near ? treesFor(tile.x, tile.z) : [] }
+    const result: TerrainTileResult = { tile, positions, colors, normals, indices, trees: treesFor(tile.x, tile.z) }
     scope.postMessage(result, { transfer: [positions.buffer, colors.buffer, normals.buffer, indices.buffer] })
     return
   }
@@ -47,8 +52,7 @@ scope.onmessage = ({ data }: MessageEvent<RasterRequest | { kind: 'terrain'; til
     const key = tx + '/' + tz
     let trees = forests.get(key)
     if (!trees) forests.set(key, trees = treesFor(tx, tz))
-    if (trees.length < 6) return undefined
-    const canopy = Math.max(19, step * 1.4)
+    const canopy = Math.max(10, step * 1.45)
     return trees.find(tree => (tree.x - wx) ** 2 + (tree.z - wz) ** 2 < canopy ** 2)?.type
   }
   const greens = { pine: [65, 110, 97], broadleaf: [86, 126, 67], jungle: [46, 105, 61], snow: [130, 157, 145] }
@@ -67,8 +71,12 @@ scope.onmessage = ({ data }: MessageEvent<RasterRequest | { kind: 'terrain'; til
         pixels.set([37 + 31 * shallow, 88 + 36 * shallow, 126 + 36 * shallow, 255], i)
         continue
       }
-      const type = woodland(wx, wz)
-      const base = type ? greens[type] : height > 590 ? [214, 218, 210] : height > 365 ? [160, 155, 136] : [181, 190, 133]
+      const cover = woodlandCover(wx, wz, height)
+      const type = span <= 600 ? woodland(wx, wz) : undefined
+      const canopy = type ? 1 : Math.max(0, Math.min(1, (cover - .18) * 1.35)) * (span <= 600 ? .55 : 1)
+      const open = height > 590 ? [214, 218, 210] : height > 365 ? [160, 155, 136] : [182 + 13 * noise(wx / 600, wz / 570), 187, 128]
+      const forest = greens[type ?? woodlandSpecies(wx, wz, height)]
+      const base = open.map((channel, i) => channel + (forest[i] - channel) * canopy)
       const slope = (height - renderedHeight(wx - 25, wz - 25)) * .7
       const contour = span <= 1200 && height >= 25 &&
         Math.floor(height / 25) !== Math.floor(renderedHeight(wx + step, wz + step) / 25)

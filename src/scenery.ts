@@ -12,6 +12,23 @@ export type TerrainLighting = {
   detail: { value: number };
 };
 
+export function shadeGroundCover(material: MeshStandardMaterial, texture: { value: Texture }) {
+  material.onBeforeCompile = shader => {
+    shader.uniforms.groundDetail = texture;
+    shader.vertexShader = 'varying vec3 groundPoint;\n' + shader.vertexShader.replace(
+      '#include <project_vertex>', 'groundPoint = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#include <project_vertex>');
+    shader.fragmentShader = 'uniform sampler2D groundDetail;\nvarying vec3 groundPoint;\n' +
+      shader.fragmentShader.replace('#include <color_fragment>', `
+        #include <color_fragment>
+        vec2 groundUV = groundPoint.xz * .19;
+        vec3 t = texture2D(groundDetail, groundUV).rgb;
+        float brightness = dot(t, vec3(.299, .587, .114));
+        float closeDetail = 1.0 - smoothstep(90.0, 660.0, length(groundPoint - cameraPosition));
+        diffuseColor.rgb *= mix(1.0, clamp(.64 + brightness * 2.4, .58, 1.4), closeDetail * .65);
+      `);
+  };
+}
+
 export function detailTerrain(material: MeshStandardMaterial, library: TextureLibrary, light: TerrainLighting) {
   const grass = library.get('grass'), rock = library.get('rock');
   const sand = library.get('sand'), snow = library.get('snow');

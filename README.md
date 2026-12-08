@@ -2,7 +2,7 @@
 
 A 3D browser simulator with a civilian airstrip, an explorable coastal region, and aircraft that respond to thrust, lift, drag, gravity, and individual part condition.
 
-Versions 0.1.0, 0.2.0, and 0.3.0 were implemented by Codex.
+Versions 0.1.0 through 0.4.0 were implemented by Codex.
 
 ## Run locally
 
@@ -57,3 +57,9 @@ On a touch screen, drag the stick to walk and steer. After boarding a plane, dra
 Open **Map** or press **M** to pause and inspect the terrain. Drag to pan and use the scroll wheel, pinch, or the zoom buttons for a closer view. **Center on me** returns to the player. The coordinates in the top-left HUD are in meters.
 
 Choose an avatar before starting. Browser-ready characters are adapted from [MakeHuman CC0 system assets](https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html), with the editable studio scene in `art/characters`.
+
+## Landscape references and assets
+
+The fictional basin takes its broad valley floor, wooded patches, and rising ridges from the [Willamette Valley basin relief map](https://commons.wikimedia.org/wiki/File:Wpdms_shdrlfi020l_willamette_valley.jpg) and [Polk County landscape photograph](https://commons.wikimedia.org/wiki/File:Wvatbethel1.jpg).
+
+The editable vegetation collection is in `art/landscape/Alder-Vegetation.blend`. The branch forms and levels of detail were built in Blender. The foliage and bark atlas adapts CC0 textures from Poly Haven's [Fir Tree 01](https://polyhaven.com/a/fir_tree_01), [Tree Small 02](https://polyhaven.com/a/tree_small_02), [Jacaranda Tree](https://polyhaven.com/a/jacaranda_tree), and [Grass Medium 02](https://polyhaven.com/a/grass_medium_02). The meadow surface uses Poly Haven’s [Grass Ground](https://polyhaven.com/a/grass_ground).

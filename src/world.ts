@@ -1,16 +1,17 @@
 import {
   BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
-  ConeGeometry, CubeTexture, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2, Group,
-  HemisphereLight, IcosahedronGeometry, MeshDepthMaterial, RGBADepthPacking,
-  InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
+  CubeTexture, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2, Group,
+  HemisphereLight,
+  InstancedMesh, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D, RepeatWrapping, TextureLoader,
   PlaneGeometry, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace, Vector2, Vector3,
 } from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
-import { detailTerrain, Ocean, type TerrainLighting } from './scenery'
+import { detailTerrain, shadeGroundCover, Ocean, type TerrainLighting } from './scenery'
 import { touchdownMark, type TextureLibrary } from './textures'
 import { seaLevel, cellSize, hash, terrainHeight, renderedHeight, surfaceColor, launchRamp, launchRampHeight, terrainGeometry, treesFor, type Tree } from './terrain-data'
 import type { TerrainTileResult } from './terrain-worker'
 import { CharacterVisual, heightOf, type CastId } from './characters'
+import { Vegetation } from './vegetation'
 import { AirfieldLights } from './airfield-lights'
 
 const sunOffset = new Vector3(-260, 205, -335)
@@ -52,20 +53,8 @@ function crossesEllipsoid(from: Vector3, to: Vector3, radius: number,
   return (ax + t * dx) ** 2 + (ay + t * dy) ** 2 + (az + t * dz) ** 2 <= 1
 }
 
-type TerrainChunk = { surface: Mesh; near: boolean; vegetation?: Group; trees: Tree[] }
+type TerrainChunk = { surface: Mesh; near: boolean; vegetation?: Group; trees: Tree[]; vegetationTier?: number }
 type Tile = { key: string; x: number; z: number; near: boolean; distance: number; priority: number }
-
-const treeTrunk = new CylinderGeometry(.17, .24, 1, 6)
-const treePine = new ConeGeometry(1, 1, 7)
-const treeBroad = new IcosahedronGeometry(1, 1)
-const bark = new MeshStandardMaterial({ color: '#55503b', roughness: 1 })
-const leafMaterial = new MeshStandardMaterial({ color: '#ffffff', roughness: 1 })
-const treePalette = {
-  pine: new Color('#355b42'),
-  broadleaf: new Color('#507b34'),
-  jungle: new Color('#2f6d43'),
-  snow: new Color('#aebfba'),
-}
 
 function makeDistantTerrain(material: MeshStandardMaterial, x: number, z: number) {
   const size = 17_000, resolution = 56
@@ -87,54 +76,6 @@ function makeDistantTerrain(material: MeshStandardMaterial, x: number, z: number
   const mesh = new Mesh(geometry, material)
   mesh.position.set(x, 0, z)
   return mesh
-}
-
-function addTreeMeshes(trees: Tree[]) {
-  const group = new Group()
-  const transform = new Object3D()
-  const color = new Color()
-  const trunkBatch = new InstancedMesh(treeTrunk, bark, trees.length)
-  const pineTrees = trees.filter(t => t.type === 'pine' || t.type === 'snow')
-  const broadTrees = trees.filter(t => t.type === 'jungle' || t.type === 'broadleaf')
-  const pineBatch = pineTrees.length ? new InstancedMesh(treePine, leafMaterial, pineTrees.length * 3) : undefined
-  const broadBatch = broadTrees.length ? new InstancedMesh(treeBroad, leafMaterial, broadTrees.length * 3) : undefined
-  const matrixAt = (batch: InstancedMesh, index: number, x: number, y: number, z: number, sx: number, sy: number, sz: number) => {
-    transform.position.set(x, y, z)
-    transform.scale.set(sx, sy, sz)
-    transform.updateMatrix()
-    batch.setMatrixAt(index, transform.matrix)
-  }
-  trees.forEach((tree, index) => {
-    matrixAt(trunkBatch, index, tree.x, tree.y + tree.size * .26, tree.z, tree.size * .22, tree.size * .60, tree.size * .22)
-  })
-  if (pineBatch) pineTrees.forEach((tree, index) => {
-    const { x, y, z, size, type } = tree
-    const baseColor = type === 'snow' ? treePalette.pine : treePalette[type]
-    matrixAt(pineBatch, index * 3, x, y + size * .58, z, size * .27, size * .72, size * .27)
-    pineBatch.setColorAt(index * 3, color.copy(baseColor).multiplyScalar(.84 + .24 * hash(Math.floor(x), Math.floor(z))))
-    matrixAt(pineBatch, index * 3 + 1, x, y + size * .86, z, size * .19, size * .65, size * .19)
-    pineBatch.setColorAt(index * 3 + 1, color.copy(treePalette[type]).multiplyScalar(1.02))
-    matrixAt(pineBatch, index * 3 + 2, x, y + size * .72, z, size * .237, size * .68, size * .237)
-    pineBatch.setColorAt(index * 3 + 2, color.copy(baseColor).multiplyScalar(.96))
-  })
-  if (broadBatch) broadTrees.forEach((tree, index) => {
-    const { x, y, z, size, type } = tree
-    const dark = .77 + hash(Math.floor(z), Math.floor(x)) * .34
-    matrixAt(broadBatch, 3 * index, x, y + size * .78, z, size * .32, size * .28, size * .30)
-    broadBatch.setColorAt(3 * index, color.copy(treePalette[type]).multiplyScalar(dark))
-    matrixAt(broadBatch, 3 * index + 1, x + size * .15, y + size * .96, z - size * .07, size * .24, size * .24, size * .21)
-    broadBatch.setColorAt(3 * index + 1, color.multiplyScalar(1.13))
-    matrixAt(broadBatch, 3 * index + 2, x - size * .18, y + size * .83, z + size * .08, size * .20, size * .19, size * .23)
-    broadBatch.setColorAt(3 * index + 2, color.copy(treePalette[type]).multiplyScalar(dark * .92))
-  })
-  for (const batch of [trunkBatch, pineBatch, broadBatch]) {
-    if (!batch) continue
-    if (batch !== trunkBatch) batch.customDepthMaterial = foliageDepth
-    batch.castShadow = true
-    batch.receiveShadow = true
-    group.add(batch)
-  }
-  return group
 }
 
 const fogColor = '#a4bfce'
@@ -237,29 +178,6 @@ function cloudLayer() {
   return { mesh: clouds, shade }
 }
 
-const windTime = { value: 0 }
-const foliageDepth = new MeshDepthMaterial({ depthPacking: RGBADepthPacking })
-function swayFoliage(shader: Parameters<MeshStandardMaterial['onBeforeCompile']>[0]) {
-  shader.uniforms.windTime = windTime
-  shader.vertexShader = 'uniform float windTime;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
-    #include <begin_vertex>
-    #ifdef USE_INSTANCING
-      vec2 windSeed = instanceMatrix[3].xz;
-      float gust = sin(windTime * 1.55 + dot(windSeed, vec2(.014, .009)))
-        + .28 * sin(windTime * 3.1 + (windSeed.x - windSeed.y) * .04);
-      transformed.xz += vec2(.84,-.54) * gust * (.030 + .051 * max(position.y, 0.0));
-    #endif
-  `)
-}
-foliageDepth.onBeforeCompile = swayFoliage
-leafMaterial.onBeforeCompile = (shader) => {
-  swayFoliage(shader)
-  shader.vertexShader = 'varying float crownOcclusion;\n' + shader.vertexShader.replace('#include <begin_vertex>',
-    '#include <begin_vertex>\ncrownOcclusion = smoothstep(.10,.82,length(position.xz)) * .45 + (position.y + 1.0) * .18;')
-  shader.fragmentShader = 'varying float crownOcclusion;\n' + shader.fragmentShader.replace('#include <color_fragment>',
-    '#include <color_fragment>\ndiffuseColor.rgb *= .70 + .34 * clamp(crownOcclusion,0.0,1.0);')
-}
-
 const asphalt = new MeshStandardMaterial({ color: '#444b47', roughness: .91 })
 const apronMaterial = new MeshStandardMaterial({ color: '#696d64', roughness: 1 })
 const marking = new MeshBasicMaterial({ color: '#dddfcb' })
@@ -292,6 +210,7 @@ export class World {
   private readonly ground = new Group()
   private readonly landmarks = new Group()
   private readonly lamps = new AirfieldLights()
+  private readonly vegetation = new Vegetation()
   private readonly chunks = new Map<string, TerrainChunk>()
   private readonly colliders: Collider[] = []
   private readonly treeData = new Map<string, Tree[]>()
@@ -327,7 +246,7 @@ export class World {
   constructor(scene: Scene, private readonly textures?: TextureLibrary) {
     this.fog = new FogExp2(fogColor, .00019)
     scene.fog = this.fog
-    scene.add(this.ocean.group, this.clouds, this.ground, this.landmarks, this.lamps.group)
+    scene.add(this.ocean.group, this.clouds, this.ground, this.vegetation.grass, this.landmarks, this.lamps.group)
     this.applyMaterials()
     this.sunlight.position.set(-260, 205, -335)
     this.sunlight.castShadow = true
@@ -382,6 +301,13 @@ export class World {
       `)
     }
     detailTerrain(this.terrainMaterial, textures, this.terrainLighting)
+    const groundDetail = { value: textures.get('grass').color }
+    shadeGroundCover(this.coarseMaterial, groundDetail)
+    new TextureLoader().load(import.meta.env.BASE_URL + 'landscape/grass-ground.jpg', texture => {
+      texture.colorSpace = SRGBColorSpace
+      texture.wrapS = texture.wrapT = RepeatWrapping
+      groundDetail.value = texture
+    }, undefined, () => { /* Keep the procedural grass texture. */ })
   }
 
   setAtmosphere(fog: Color, sun: Vector3, tint: Color, lamps: number) {
@@ -438,7 +364,7 @@ export class World {
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         for (const tree of this.treesAt(tx + dx, tz + dz)) {
-          const reach = radius + tree.size * .053
+          const reach = radius + tree.size * .032
           if ((tree.x - x) ** 2 + (tree.z - z) ** 2 < reach * reach) return true
         }
       }
@@ -470,7 +396,7 @@ export class World {
           if (x < minX || x > maxX || z < minZ || z > maxZ
             || Math.min(from.y, to.y) > y + size * 1.2 + radius
             || Math.max(from.y, to.y) < y - radius) continue
-          if (crossesEllipsoid(from, to, radius, x, y + size * .27, z, size * .053, size * .31, size * .053)) return true
+          if (crossesEllipsoid(from, to, radius, x, y + size * .27, z, size * .035, size * .31, size * .035)) return true
           if (type === 'pine' || type === 'snow') {
             if (crossesEllipsoid(from, to, radius, x, y + size * .52, z, size * .23, size * .30, size * .23)
               || crossesEllipsoid(from, to, radius, x, y + size * .78, z, size * .15, size * .34, size * .15)) return true
@@ -490,7 +416,8 @@ export class World {
     }
     this.windsock.rotation.y = Math.atan2(-this.windDirection.z, this.windDirection.x) + Math.sin(elapsed * 1.9) * .16
     this.windsock.rotation.z = -.16 + Math.sin(elapsed * 3.2) * .07
-    windTime.value = elapsed
+    const clearance = position.y - renderedHeight(position.x, position.z)
+    this.vegetation.updateGrass(position, elapsed, active, clearance, this.mapFeatures)
     this.lamps.update(position, elapsed)
     for (const { avatar, id } of this.groundCrew) {
       const distance = Math.hypot(position.x - avatar.group.position.x, position.z - avatar.group.position.z)
@@ -552,6 +479,28 @@ export class World {
       this.pendingChunks.sort((a, b) => b.priority - a.priority)
     }
 
+    if (this.vegetation.ready) {
+      // Switch at most one grove each frame so moving between tiles cannot upload
+      // an entire forest's instances at once.
+      let next: { chunk: TerrainChunk; tier: number; distance: number } | undefined
+      for (const [key, chunk] of this.chunks) {
+        const tile = this.desired.get(key)
+        if (!tile || !chunk.trees.length) continue
+        const distance = Math.max(Math.abs(tile.x - tx), Math.abs(tile.z - tz))
+        const outerVegetation = this.detail === 0 ? 2 : 3
+        const tier = distance > outerVegetation ? -1 : distance === 0 && clearance < (this.detail === 0 ? 14 : 60) ? 2 : distance <= 1 ? 1 : 0
+        if (chunk.vegetationTier !== tier && (!next || next.distance > distance)) next = { chunk, tier, distance }
+      }
+      if (next) {
+        const { chunk, tier } = next
+        const grove = tier >= 0 ? this.vegetation.addTrees(chunk.trees, tier === 2, tier === 0 ? 6 : 1) : undefined
+        this.removeVegetation(chunk)
+        chunk.vegetationTier = tier
+        chunk.vegetation = grove
+        if (grove) this.ground.add(grove)
+      }
+    }
+
     const ready = this.readyTile
     if (ready) {
       this.readyTile = undefined
@@ -571,7 +520,7 @@ export class World {
         if (this.tileWorker) {
           this.inFlight = tile
           this.tileWorker.postMessage({ kind: 'terrain', tile })
-        } else this.addChunk(tile, terrainGeometry(tile.x, tile.z, tile.near), tile.near ? this.treesAt(tile.x, tile.z) : [])
+        } else this.addChunk(tile, terrainGeometry(tile.x, tile.z, tile.near), this.treesAt(tile.x, tile.z))
       }
     }
   }
@@ -581,16 +530,18 @@ export class World {
     const surface = new Mesh(geometry, coarse || this.detail === 0 || !tile.near ? this.coarseMaterial : this.terrainMaterial)
     surface.position.set(tile.x * cellSize, 0, tile.z * cellSize)
     surface.receiveShadow = !coarse && tile.near
-    const vegetation = trees.length ? addTreeMeshes(trees) : undefined
     if (current) this.removeChunk(current)
-    this.chunks.set(tile.key, { surface, near: !coarse && tile.near, trees, vegetation })
+    this.chunks.set(tile.key, { surface, near: !coarse && tile.near, trees })
     this.ground.add(surface)
-    if (vegetation) this.ground.add(vegetation)
   }
 
   private removeChunk(chunk: TerrainChunk) {
     chunk.surface.removeFromParent()
     chunk.surface.geometry.dispose()
+    this.removeVegetation(chunk)
+  }
+
+  private removeVegetation(chunk: TerrainChunk) {
     chunk.vegetation?.traverse(object => {
       if (object instanceof InstancedMesh) object.dispose()
     })
