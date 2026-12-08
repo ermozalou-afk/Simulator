@@ -14,7 +14,7 @@ import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { World } from './world';
 
-export const qualities = ['low', 'medium', 'high', 'ultra'] as const;
+export const qualities = ['low', 'medium', 'high', 'ultra', 'auto'] as const;
 export type Quality = typeof qualities[number];
 export const times = ['golden', 'midday', 'dusk', 'night'] as const;
 export type TimeOfDay = typeof times[number];
@@ -24,6 +24,7 @@ export const timeNames: Record<TimeOfDay,string> = {
 };
 
 const qualityProfiles = {
+  auto: { ratio: .85, cascades: 0, shadowSize: 0, ao: 0 },
   low: { ratio: 1, cascades: 0, shadowSize: 0, ao: 0 },
   medium: { ratio: 1.25, cascades: 3, shadowSize: 1024, ao: 0 },
   high: { ratio: 1.5, cascades: 3, shadowSize: 1536, ao: .5 },
@@ -132,8 +133,12 @@ export class Graphics {
     this.sizeRenderer();
   }
 
+  private autoScale = .85;
+  private averageFrame = 1 / 30;
+  private adjustment = 0;
+
   private sizeRenderer() {
-    const ratio = Math.min(window.devicePixelRatio || 1, qualityProfiles[this.quality].ratio);
+    const ratio = Math.min(window.devicePixelRatio || 1, this.quality === 'auto' ? this.autoScale : qualityProfiles[this.quality].ratio);
     this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(this.width, this.height, false);
     this.composer?.setPixelRatio(ratio);
@@ -143,9 +148,9 @@ export class Graphics {
   setQuality(requested: Quality): Quality {
     this.disposePasses();
     this.disposeShadows();
-    this.quality = requested !== 'low' && !this.renderer.extensions.has('EXT_color_buffer_float') ? 'low' : requested;
+    this.quality = requested !== 'low' && requested !== 'auto' && !this.renderer.extensions.has('EXT_color_buffer_float') ? 'low' : requested;
     try {
-      if (this.quality !== 'low') {
+      if (this.quality !== 'low' && this.quality !== 'auto') {
         this.configureShadows();
         this.configurePasses();
       }
@@ -159,7 +164,7 @@ export class Graphics {
     this.world.sunlight.visible = !this.csm;
     this.world.sunlight.castShadow = false;
     this.sizeRenderer();
-    this.world.setGraphicsDetail(this.quality === 'low' ? 0 : this.quality === 'medium' ? 1 : 2);
+    this.world.setGraphicsDetail(this.quality === 'low' || this.quality === 'auto' ? 0 : this.quality === 'medium' ? 1 : 2);
     this.updateSkyBackground();
     return this.quality;
   }
@@ -212,7 +217,7 @@ export class Graphics {
   }
 
   private updateSkyBackground() {
-    const cube = this.quality === 'low' ? this.skyCube?.texture : undefined;
+    const cube = (this.quality === 'low' || this.quality === 'auto') ? this.skyCube?.texture : undefined;
     this.scene.background = cube ?? null;
     this.sky.visible = !cube;
   }
@@ -306,6 +311,15 @@ export class Graphics {
   }
 
   render(delta: number) {
+    if (this.quality === 'auto' && delta > 0) {
+      this.averageFrame += (delta - this.averageFrame) * .06;
+      this.adjustment += delta;
+      if (this.adjustment >= 2.5) {
+        const next = MathUtils.clamp(this.autoScale + (this.averageFrame > .038 ? -.10 : this.averageFrame < .025 ? .05 : 0), .45, 1);
+        if (next !== this.autoScale) { this.autoScale = next; this.sizeRenderer(); }
+        this.adjustment = 0;
+      }
+    }
     this.sky.position.copy(this.camera.position);
     if (this.csm) {
       this.shadowCamera.position.copy(this.camera.position);

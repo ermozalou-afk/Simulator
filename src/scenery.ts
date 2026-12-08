@@ -19,10 +19,7 @@ export function detailTerrain(material: MeshStandardMaterial, library: TextureLi
     Object.assign(shader.uniforms, light, {
       grassMap: { value: grass.color }, rockMap: { value: rock.color },
       sandMap: { value: sand.color }, snowMap: { value: snow.color },
-      grassNormal: { value: grass.normal }, rockNormal: { value: rock.normal },
-      sandNormal: { value: sand.normal }, snowNormal: { value: snow.normal },
-      grassFinish: { value: grass.finish }, rockFinish: { value: rock.finish },
-      sandFinish: { value: sand.finish }, snowFinish: { value: snow.finish },
+      surfaceNormalMap: { value: grass.normal }, surfaceFinishMap: { value: grass.finish },
     });
     shader.vertexShader = `
       varying vec3 vTerrainPoint;
@@ -36,8 +33,7 @@ export function detailTerrain(material: MeshStandardMaterial, library: TextureLi
       varying vec3 vTerrainPoint;
       varying vec3 vTerrainNormal;
       uniform sampler2D grassMap, rockMap, sandMap, snowMap;
-      uniform sampler2D grassNormal, rockNormal, sandNormal, snowNormal;
-      uniform sampler2D grassFinish, rockFinish, sandFinish, snowFinish;
+      uniform sampler2D surfaceNormalMap, surfaceFinishMap;
       uniform sampler2D cloudMap;
       uniform vec2 cloudOffset, cloudProjection;
       uniform float cloudStrength, detail;
@@ -68,16 +64,13 @@ export function detailTerrain(material: MeshStandardMaterial, library: TextureLi
     `).replace('#include <roughnessmap_fragment>', `
       #include <roughnessmap_fragment>
       if (detail > 0.0) {
-        float surfaceRough = mix(texture2D(grassFinish, grassUv).g, texture2D(rockFinish, rockUv).g, rockMix);
-        surfaceRough = mix(surfaceRough, texture2D(sandFinish, beachUv).g * .74, shoreMix);
-        roughnessFactor = mix(surfaceRough, texture2D(snowFinish, snowUv).g, snowMix);
+        float surfaceRough = texture2D(surfaceFinishMap, grassUv).g;
+        roughnessFactor = mix(surfaceRough, .88, max(rockMix, snowMix));
       }
     `).replace('#include <normal_fragment_maps>', `
       #include <normal_fragment_maps>
       if (detail > 0.0) {
-        vec2 roughNormal = mix(texture2D(grassNormal, grassUv).xy, texture2D(rockNormal, rockUv).xy, rockMix);
-        roughNormal = mix(roughNormal, texture2D(sandNormal, beachUv).xy, shoreMix);
-        roughNormal = mix(roughNormal, texture2D(snowNormal, snowUv).xy, snowMix) * 2.0 - 1.0;
+        vec2 roughNormal = texture2D(surfaceNormalMap, mix(grassUv, rockUv, rockMix)).xy * 2.0 - 1.0;
         normal = normalize(normal + mat3(viewMatrix) * vec3(roughNormal.x, 0.0, roughNormal.y) * .28);
       }
     `);
@@ -184,6 +177,9 @@ export class Ocean {
   readonly group = new Group();
   private readonly center = new Vector2(Infinity, Infinity);
   private readonly pixels = new Uint8Array(GRID * GRID * 4);
+  private depthWorker?: Worker;
+  private pendingDepth?: string;
+  private desiredDepth = '';
   private readonly depth = new DataTexture(this.pixels, GRID, GRID, RGBAFormat);
   private readonly nearLow = new PlaneGeometry(1840,1840,48,48).rotateX(-Math.PI / 2);
   private readonly nearHigh = new PlaneGeometry(1840,1840,112,112).rotateX(-Math.PI / 2);
@@ -197,6 +193,21 @@ export class Ocean {
 
   constructor(private readonly floorAt: (x: number, z: number) => number, private readonly height: number) {
     this.depth.magFilter = this.depth.minFilter = LinearFilter;
+    try {
+      this.depthWorker = new Worker(new URL('./terrain-worker.ts', import.meta.url), { type: 'module' });
+      this.depthWorker.onmessage = ({ data }: MessageEvent<{ key: string; pixels: Uint8ClampedArray }>) => {
+        this.pendingDepth = undefined;
+        if (data.key !== this.desiredDepth) return;
+        const [x, z] = data.key.split(':').map(Number);
+        this.pixels.set(data.pixels);
+        this.moveDepth(x, z);
+      };
+      this.depthWorker.onerror = () => {
+        this.depthWorker?.terminate();
+        this.depthWorker = undefined;
+        this.pendingDepth = undefined;
+      };
+    } catch { /* Depth samples can be generated without workers. */ }
     for (const near of [false, true]) {
       const geometry = near ? this.nearHigh : new PlaneGeometry(16000, 16000).rotateX(-Math.PI / 2);
       const material = new ShaderMaterial({
@@ -214,8 +225,15 @@ export class Ocean {
     this.uniforms.t.value = elapsed;
     const x = Math.round(position.x / 110) * 110, z = Math.round(position.z / 110) * 110;
     if (x === this.center.x && z === this.center.y) return;
-    this.center.set(x, z);
-    this.group.position.set(x, 0, z);
+    this.desiredDepth = x + ':' + z;
+    if (this.depthWorker) {
+      if (!Number.isFinite(this.center.x)) this.moveDepth(x + .01, z);
+      if (!this.pendingDepth) {
+        this.pendingDepth = this.desiredDepth;
+        this.depthWorker.postMessage({ kind: 'water', key: this.pendingDepth, x: x - DEPTH_SPAN / 2, z: z - DEPTH_SPAN / 2, span: DEPTH_SPAN, size: GRID });
+      }
+      return;
+    }
     for (let i = 0; i < GRID * GRID; i++) {
       const wx = x + ((i % GRID + .5) / GRID - .5) * DEPTH_SPAN;
       const wz = z + ((Math.floor(i / GRID) + .5) / GRID - .5) * DEPTH_SPAN;
@@ -223,6 +241,12 @@ export class Ocean {
       this.pixels[i * 4] = Math.round(Math.max(0, Math.min(1, (depth + 7) / 42)) * 255);
       this.pixels[i * 4 + 3] = 255;
     }
+    this.moveDepth(x, z);
+  }
+
+  private moveDepth(x: number, z: number) {
+    this.center.set(x, z);
+    this.group.position.set(x, 0, z);
     this.depth.needsUpdate = true;
   }
 

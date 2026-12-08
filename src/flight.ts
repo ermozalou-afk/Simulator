@@ -96,6 +96,7 @@ export interface FlightControls {
   roll: number;
   yaw: number;
   throttle: number;
+  throttleTarget?: number;
   brake: boolean;
 }
 
@@ -127,6 +128,11 @@ export class Aircraft {
   roll = 0;
   yaw = 0;
   throttle = 0;
+  private brakePressure = 0;
+
+  get hasSpeedBrake() {
+    return this.spec.retractableGear === true && ['executive', 'trainer', 'fighter', 'interceptor'].includes(this.spec.kind);
+  }
   grounded = true;
   gearExtension = 1;
   private gearTarget = 1;
@@ -200,6 +206,7 @@ export class Aircraft {
     this.pitch = 0;
     this.roll = 0;
     this.throttle = 0;
+    this.brakePressure = 0;
     this.loadFactor = 1;
     this.grounded = true;
     this.gearTarget = this.gearExtension = 1;
@@ -223,6 +230,7 @@ export class Aircraft {
     this.pitch = trim.pitch;
     this.roll = 0;
     this.throttle = trim.throttle;
+    this.brakePressure = 0;
     this.grounded = !airborne;
     this.gearTarget = this.gearExtension = this.spec.retractableGear && airborne && point.y - rideHeight > 80 ? 0 : 1;
     this.positiveClimb = 0;
@@ -288,7 +296,8 @@ export class Aircraft {
     if (this.crashed || dt <= 0) return;
 
     const spec = this.spec;
-    this.throttle = clamp(this.throttle + controls.throttle * 0.55 * dt, 0, 1);
+    this.throttle = clamp(controls.throttleTarget ?? (this.throttle + controls.throttle * 0.55 * dt), 0, 1);
+    this.brakePressure = clamp(this.brakePressure + (controls.brake ? 2.8 : -5) * dt, 0, 1);
     const speed = this.airspeed;
     const stallSpeed = spec.stallKnots / KNOTS_PER_METER_PER_SECOND;
     const contact = surface(this.position.x, this.position.z);
@@ -317,7 +326,8 @@ export class Aircraft {
     const propulsion = this.propulsion(speed);
     const thrust = propulsion.thrust * this.throttle;
     const wingDrag = relativeForward > 0 ? dragCoefficient : dragCoefficient + 0.5;
-    const drag = dynamicPressure * spec.wingArea * wingDrag / propulsion.dragDivisor;
+    const airBrake = !wasGrounded && this.hasSpeedBrake ? .072 * this.brakePressure : 0;
+    const drag = dynamicPressure * spec.wingArea * (wingDrag / propulsion.dragDivisor + airBrake);
 
     this.liftDirection.copy(this.up).addScaledVector(this.airDirection, -this.up.dot(this.airDirection)).normalize();
     this.force.copy(this.forward).multiplyScalar(thrust);
@@ -398,7 +408,7 @@ export class Aircraft {
     const headingZ = -Math.cos(this.yaw);
     const driveForce = this.force.x * headingX + this.force.z * headingZ;
     const rollingResistance = GRAVITY * (contact.water ? 0.045 : 0.024);
-    const brakeAcceleration = controls.brake ? (contact.water ? 1.7 : 6.0) * this.parts.gear : 0;
+    const brakeAcceleration = (contact.water ? 1.7 : 6.0) * this.parts.gear * this.brakePressure;
     const newSpeed = Math.max(0, speed + (driveForce / this.spec.mass - rollingResistance - brakeAcceleration) * dt);
     this.velocity.set(headingX * newSpeed, 0, headingZ * newSpeed);
     this.position.addScaledVector(this.velocity, dt);
@@ -475,6 +485,7 @@ export class Aircraft {
     this.stalled = false;
     this.velocity.set(0, 0, 0);
     this.throttle = 0;
+    this.brakePressure = 0;
     this.damage('airframe', 0.92);
     this.damage('engine', 0.75);
     this.damage('gear', 0.88);

@@ -1,6 +1,10 @@
+import { clone } from 'three/addons/utils/SkeletonUtils.js';
+import { conditionRegion } from './characters';
+import { TerrainMap } from './terrain-map';
+import type { World } from './world';
 import {
   AmbientLight, Box3, Color, DirectionalLight, Mesh, MeshStandardMaterial, Object3D,
-  PerspectiveCamera, Scene, Sphere, Vector3, WebGLRenderer, WebGLRenderTarget,
+  PerspectiveCamera, Scene, SkinnedMesh, Sphere, Vector3, WebGLRenderer, WebGLRenderTarget,
   SRGBColorSpace,
   type Material,
 } from 'three';
@@ -63,7 +67,8 @@ class ConditionModel {
   private readonly pixels: Uint8Array<ArrayBuffer> = new Uint8Array(320 * 180 * 4);
   private readonly background = new Color();
   private readonly group = new Object3D();
-  private readonly partMeshes = new Map<string, { mesh: Mesh; original: Material | Material[] }[]>();
+  private readonly partMeshes = new Map<string, { mesh: Mesh; original: Material | Material[]; slot?: number }[]>();
+  private readonly ownedGeometry: Mesh['geometry'][] = [];
   private readonly brackets = [
     new MeshStandardMaterial({ color: '#fc817a', emissive: '#6f241a', roughness: .8 }),
     new MeshStandardMaterial({ color: '#ffb670', emissive: '#613c19', roughness: .8 }),
@@ -85,9 +90,9 @@ class ConditionModel {
   update(renderer: WebGLRenderer, source: Object3D, health: Record<string, number>, mapped?: Partial<Record<string, Object3D>>): void {
     const names = Object.keys(health);
     const namesSignature = names.join(',');
-    if (source !== this.source || namesSignature !== this.namesSignature) {
+    if (source !== this.source || namesSignature + String(source.userData.avatar ?? '') !== this.namesSignature) {
       this.prepare(source, names, mapped);
-      this.namesSignature = namesSignature;
+      this.namesSignature = namesSignature + String(source.userData.avatar ?? '');
     }
     const w = Math.max(1, Math.min(320, this.host.clientWidth));
     const h = Math.max(1, Math.min(180, this.host.clientHeight));
@@ -102,7 +107,10 @@ class ConditionModel {
     for (const [part, meshes] of this.partMeshes) {
       const value = percentage(health[part] ?? 1);
       const tint = value <= 35 ? this.brackets[0] : value <= 65 ? this.brackets[1] : value < 95 ? this.brackets[2] : null;
-      for (const { mesh, original } of meshes) mesh.material = tint ?? original;
+      for (const { mesh, original, slot } of meshes) {
+        if (slot !== undefined) (mesh.material as Material[])[slot] = tint ?? original as Material;
+        else mesh.material = tint ?? original;
+      }
     }
     const context = this.canvas.getContext('2d');
     if (!context) return;
@@ -132,12 +140,13 @@ class ConditionModel {
     this.source = source;
     this.changes = '';
     this.group.clear();
+    for (const geometry of this.ownedGeometry.splice(0)) geometry.dispose();
     this.partMeshes.clear();
-    const clone = source.clone(true);
-    clone.position.set(0, 0, 0);
-    clone.rotation.set(0, 0, 0);
-    clone.visible = true;
-    this.group.add(clone);
+    const model = clone(source);
+    model.position.set(0, 0, 0);
+    model.rotation.set(0, 0, 0);
+    model.visible = true;
+    this.group.add(model);
     const names = new Map<Object3D, string>();
     for (const name of partNames) {
       const part = mapped?.[name] ?? source.getObjectByName(name);
@@ -145,22 +154,66 @@ class ConditionModel {
     }
     const gather = (original: Object3D, copy: Object3D, parent?: string): void => {
       const name = names.get(original) ?? parent;
-      if (name && copy instanceof Mesh) {
+      if (copy instanceof SkinnedMesh && partNames.includes('torso')) {
+        this.addSkinRegions(copy);
+      } else if (name && copy instanceof Mesh) {
         const collection = this.partMeshes.get(name) ?? [];
         collection.push({ mesh: copy, original: copy.material });
         this.partMeshes.set(name, collection);
       }
       original.children.forEach((child, index) => gather(child, copy.children[index], name));
     };
-    gather(source, clone);
+    gather(source, model);
 
-    const bounds = new Box3().setFromObject(clone);
+    const bounds = new Box3().setFromObject(model);
     if (bounds.isEmpty()) return;
     const sphere = bounds.getBoundingSphere(new Sphere());
     const radius = Math.max(.15, sphere.radius);
     this.camera.position.copy(sphere.center).addScaledVector(new Vector3(1.05, .72, -1.35).normalize(), radius * 3.65);
     this.camera.lookAt(sphere.center);
   }
+
+  private addSkinRegions(mesh: SkinnedMesh) {
+    if (Array.isArray(mesh.material)) return;
+    const geometry = mesh.geometry.clone();
+    const indices = geometry.getIndex();
+    const joints = geometry.getAttribute('skinIndex');
+    const weights = geometry.getAttribute('skinWeight');
+    if (!joints || !weights) { geometry.dispose(); return; }
+    const regions = new Map<string, number[]>();
+    const boneRegions = mesh.skeleton.bones.map(bone => conditionRegion(bone.name));
+    for (let i = 0; i < (indices?.count ?? joints.count); i += 3) {
+      const corners = [i, i + 1, i + 2].map(j => indices?.getX(j) ?? j);
+      const scores = new Map<string, number>();
+      for (const vertex of corners) {
+        for (let n = 0; n < 4; n++) {
+          const region = boneRegions[joints.getComponent(vertex, n)] ?? 'torso';
+          scores.set(region, (scores.get(region) ?? 0) + weights.getComponent(vertex, n));
+        }
+      }
+      const region = [...scores.keys()].reduce((a, b) => scores.get(a)! >= scores.get(b)! ? a : b);
+      let list = regions.get(region);
+      if (!list) regions.set(region, list = []);
+      list.push(...corners);
+    }
+    const original = mesh.material;
+    mesh.material = [];
+    geometry.clearGroups();
+    const ordered: number[] = [];
+    for (const [region, list] of regions) {
+      const slot = mesh.material.length;
+      geometry.addGroup(ordered.length, list.length, slot);
+      ordered.push(...list);
+      mesh.material.push(original);
+      const parts = this.partMeshes.get(region) ?? [];
+      parts.push({ mesh, original, slot });
+      this.partMeshes.set(region, parts);
+    }
+    geometry.setIndex(ordered);
+    mesh.geometry = geometry;
+    this.ownedGeometry.push(geometry);
+  }
+
 }
 
 export class HUD {
@@ -176,7 +229,7 @@ export class HUD {
   private readonly crashPanel = required('crash-panel');
   private readonly consolePanel = required<HTMLFormElement>('console-panel');
   private readonly consoleInput = required<HTMLInputElement>('console-input');
-  private readonly mapCanvas = required<HTMLCanvasElement>('map-canvas');
+  private readonly terrainMap = new TerrainMap(required<HTMLCanvasElement>('map-canvas'), this.mapPanel);
   private readonly mapLandmarks = required('map-landmarks');
   private readonly partsList = required('parts-list');
   private readonly detail = required('condition-model');
@@ -209,7 +262,7 @@ export class HUD {
   private timeout = 0;
   private lastParts = '';
   private lastLandmarks = '';
-  private lastMapPaint = 0;
+
   private detailRenderer?: ConditionModel;
   private detailSource?: Object3D;
   private detailParts?: Partial<Record<string, Object3D>>;
@@ -236,6 +289,8 @@ export class HUD {
     });
   }
 
+  setMapFeatures(features: World['mapFeatures']) { this.terrainMap.configure(features); }
+
   attachRenderer(renderer: WebGLRenderer) {
     this.renderer = renderer;
   }
@@ -261,7 +316,7 @@ export class HUD {
 
   get started(): boolean { return this.active; }
 
-  get paused(): boolean { return !this.active || this.pauseVisible || this.recoveryVisible || this.typing; }
+  get paused(): boolean { return !this.mapPanel.hidden || !this.active || this.pauseVisible || this.recoveryVisible || this.typing; }
 
   get typing(): boolean { return !this.consolePanel.hidden; }
 
@@ -348,7 +403,9 @@ export class HUD {
   }
 
   private setPanel(name: string, panel: HTMLElement, open: boolean): void {
+    const changed = panel.hidden === open;
     panel.hidden = !open;
+    if (name === 'map' && changed) this.emit('map', String(open));
     document.querySelectorAll('button[data-ui="' + name + '"][aria-expanded]').forEach((element) => {
       element.setAttribute('aria-expanded', String(open));
     });
@@ -430,7 +487,7 @@ export class HUD {
     this.fields.conditionFill.parentElement?.setAttribute('aria-valuenow', String(condition));
     this.fields.conditionFill.parentElement?.setAttribute('aria-label', onFoot ? 'Health' : 'Condition');
     displayText(this.fields.g, aircraft ? state.g.toFixed(1) + ' G' : '–');
-    displayText(this.fields.position, 'X ' + Math.round(state.position.x) + '  Y ' + Math.round(state.position.y) + '  Z ' + Math.round(state.position.z));
+    displayText(this.fields.position, 'X ' + Math.round(state.position.x) + '  Y ' + Math.round(state.position.y) + '  Z ' + Math.round(state.position.z) + ' m');
     displayText(this.fields.hint, state.status || state.hint);
     this.setAction(this.interact, state.interactLabel);
     this.setAction(this.service, state.serviceLabel);
@@ -438,7 +495,7 @@ export class HUD {
       this.renderParts(state);
       this.renderConditionModel();
     }
-    if (!this.mapPanel.hidden && performance.now() - this.lastMapPaint > 100) this.drawMap(state);
+
   }
 
   private setAction(button: HTMLButtonElement, label?: string): void {
@@ -482,81 +539,8 @@ export class HUD {
   }
 
   private drawMap(state: HUDState): void {
-    this.lastMapPaint = performance.now();
-    const context = this.mapCanvas.getContext('2d');
-    if (!context) return;
-    const pixelRatio = Math.min(2, window.devicePixelRatio || 1);
-    const width = Math.max(240, this.mapCanvas.clientWidth);
-    const height = this.mapCanvas.clientHeight || 235;
-    this.mapCanvas.width = width * pixelRatio;
-    this.mapCanvas.height = height * pixelRatio;
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    context.fillStyle = '#172d23';
-    context.fillRect(0, 0, width, height);
-
+    this.terrainMap.show(state.position, state.heading, state.landmarks ?? {});
     const marks = Object.entries(state.landmarks ?? {});
-    const points = [state.position, ...marks.map(([, point]) => point)];
-    const minX = Math.min(-450, ...points.map(({ x }) => x));
-    const maxX = Math.max(450, ...points.map(({ x }) => x));
-    const minZ = Math.min(-450, ...points.map(({ z }) => z));
-    const maxZ = Math.max(450, ...points.map(({ z }) => z));
-    const scale = Math.min((width - 100) / (maxX - minX), (height - 50) / (maxZ - minZ));
-    const centerX = (minX + maxX) / 2;
-    const centerZ = (minZ + maxZ) / 2;
-    const x = (n: number) => width / 2 + (n - centerX) * scale;
-    const z = (n: number) => height / 2 + (n - centerZ) * scale;
-    context.strokeStyle = '#7baa8d32';
-    for (let gridX = 0; gridX < width; gridX += 25) {
-      context.beginPath();
-      context.moveTo(gridX + .5, 0);
-      context.lineTo(gridX + .5, height);
-      context.stroke();
-    }
-    for (let gridZ = 0; gridZ < height; gridZ += 25) {
-      context.beginPath();
-      context.moveTo(0, gridZ + .5);
-      context.lineTo(width, gridZ + .5);
-      context.stroke();
-    }
-
-    context.font = '12px "IBM Plex Mono", monospace';
-    context.fillStyle = '#afcaae';
-    context.textAlign = 'right';
-    context.fillText('N', width - 12, 19);
-    context.textAlign = 'left';
-    const labels = [{ left: width - 24, top: 6, right: width, bottom: 23 }];
-    for (const [name, point] of marks) {
-      const markerX = x(point.x);
-      const markerY = z(point.z);
-      context.fillRect(markerX - 2, markerY - 2, 4, 4);
-      const shortName = labelFor(name);
-      const textWidth = context.measureText(shortName).width;
-      const left = Math.min(width - textWidth - 4, markerX + 6);
-      for (const offset of [3, -6, 15, -17]) {
-        const baseline = markerY + offset;
-        const rect = { left, top: baseline - 12, right: left + textWidth + 4, bottom: baseline + 2 };
-        if (rect.top < 0 || rect.bottom > height) continue;
-        if (labels.some((placed) =>
-          rect.left < placed.right && rect.right > placed.left && rect.top < placed.bottom && rect.bottom > placed.top)) continue;
-        context.fillText(shortName, left, baseline);
-        labels.push(rect);
-        break;
-      }
-    }
-
-    context.save();
-    context.translate(x(state.position.x), z(state.position.z));
-    context.rotate(state.heading * Math.PI / 180);
-    context.beginPath();
-    context.moveTo(0, -8);
-    context.lineTo(5, 6);
-    context.lineTo(0, 3);
-    context.lineTo(-5, 6);
-    context.closePath();
-    context.fillStyle = '#e8ffa0';
-    context.fill();
-    context.restore();
-
     const signature = JSON.stringify(marks);
     if (signature !== this.lastLandmarks) {
       this.lastLandmarks = signature;

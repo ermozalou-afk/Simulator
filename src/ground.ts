@@ -24,7 +24,6 @@ export type SurfacePart = 'engine' | 'steering' | 'frame' | 'window';
 export type SurfaceKind = 'car' | 'boat';
 
 const gravity = 9.81;
-const personRadius = 0.34;
 const stepHeight = 0.42;
 
 function clamp(value: number, minimum: number, maximum: number) {
@@ -72,6 +71,8 @@ export class Person {
   speed = 0;
   health = 1;
   swimming = false;
+  stature = 1.78;
+  get verticalSpeed() { return this.velocity.y; }
   invincible = false;
   private readonly velocity = new Vector3();
   private onGround = false;
@@ -134,7 +135,7 @@ export class Person {
     const dz = this.velocity.z * dt;
     const nearWaterSurface = this.swimming && this.position.y >= start.height - 1.15;
     horizontalSweep(this.position, dx, dz, (x, z) => {
-      if (world.blocks(x, z, personRadius)) return false;
+      if (world.blocks(x, z, .34 * this.stature / 1.78)) return false;
       const surface = world.sample(x, z);
       const stepLimit = nearWaterSurface ? start.height + stepHeight : this.position.y + stepHeight;
       return surface.water || surface.height <= stepLimit;

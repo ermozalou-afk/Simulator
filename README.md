@@ -2,7 +2,7 @@
 
 A 3D browser simulator with a civilian airstrip, an explorable coastal region, and aircraft that respond to thrust, lift, drag, gravity, and individual part condition.
 
-Versions 0.1.0 and 0.2.0 were implemented by Codex.
+Versions 0.1.0, 0.2.0, and 0.3.0 were implemented by Codex.
 
 ## Run locally
 
@@ -49,3 +49,11 @@ The flight and surface simulations use a fixed 120 Hz update. Rendering interpol
 Open **Pause** to select Low, Medium, High, or Ultra and choose Golden Hour, Midday, Dusk, or Night. Use `/time golden`, `/time midday`, `/time dusk`, or `/time night` from the console. Medium is the default.
 
 Aircraft with retractable gear stow it automatically after climbing and deploy it on descent. Aircraft can collide with trees, buildings, and parked vehicles. With cheats enabled, aircraft teleportation above the surface starts in trimmed flight.
+
+## Mobile and terrain map
+
+On a touch screen, drag the stick to walk and steer. After boarding a plane, drag the vertical **Power** lever to set throttle. Hold **Brake** on the runway. Some jets also have a **Speed brake** in flight. **Enable tilt** calibrates the phone for steering, and **Recenter** sets a new neutral angle. The touch stick remains available.
+
+Open **Map** or press **M** to pause and inspect the terrain. Drag to pan and use the scroll wheel, pinch, or the zoom buttons for a closer view. **Center on me** returns to the player. The coordinates in the top-left HUD are in meters.
+
+Choose an avatar before starting. Browser-ready characters are adapted from [MakeHuman CC0 system assets](https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html), with the editable studio scene in `art/characters`.

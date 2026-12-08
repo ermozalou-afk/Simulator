@@ -1,10 +1,12 @@
+import { avatarPicker, CharacterVisual, heightOf } from './characters';
+import { MobileControls } from './mobile';
 import {
   Color, MathUtils, PerspectiveCamera, Quaternion, Scene, Vector3, WebGLRenderer,
 } from 'three';
 import { Aircraft, aircraftSpecs, type FlightControls } from './flight';
 import { Person, SurfaceVehicle } from './ground';
 import { HUD } from './hud';
-import { configureModelTextures, makeAircraftVisual, makeBoatVisual, makeCarVisual, makeHumanVisual } from './models';
+import { configureModelTextures, makeAircraftVisual, makeBoatVisual, makeCarVisual } from './models';
 import { crossesBox, World } from './world';
 import { bindings, lerpAngle, readPreference, savePreference } from './controls';
 import { TextureLibrary } from './textures';
@@ -14,6 +16,7 @@ import { TrainingRange } from './training';
 import './styles.css';
 
 const hud = new HUD();
+const mobile = new MobileControls(message => hud.notify(message));
 let layout = readPreference('layout', ['azerty', 'qwerty'] as const, 'azerty');
 hud.setLayout(layout);
 const scene = new Scene();
@@ -26,6 +29,7 @@ const camera = new PerspectiveCamera(65, 1, 0.12, 18000);
 const textures = new TextureLibrary(renderer.capabilities.getMaxAnisotropy());
 configureModelTextures(textures);
 const world = new World(scene, textures);
+hud.setMapFeatures(world.mapFeatures);
 const graphics = new Graphics(renderer, scene, camera, world);
 const effects = new FlightEffects(scene);
 const timeOfDay = readPreference('time', times, 'golden');
@@ -40,6 +44,8 @@ const effectRotation = new Quaternion();
 const flightInput: FlightControls = { pitch: 0, roll: 0, yaw: 0, throttle: 0, brake: false };
 function clearFlightInput() {
   keys.clear();
+  mobile.clear();
+  flightInput.throttleTarget = undefined;
   flightInput.pitch = flightInput.roll = flightInput.yaw = flightInput.throttle = 0;
   flightInput.brake = false;
 }
@@ -54,8 +60,13 @@ const onSurface = (x: number, z: number, clearance = 0) =>
   new Vector3(x, surface(x, z).height + clearance, z);
 
 const person = new Person(world.locations.spawn.clone());
-const avatar = makeHumanVisual();
+const avatar = new CharacterVisual();
 scene.add(avatar.group);
+function selectAvatar(id: Parameters<CharacterVisual['select']>[0]) {
+  person.stature = heightOf(id);
+  void avatar.select(id).catch(() => hud.notify('Character download unavailable'));
+}
+selectAvatar(avatarPicker(selectAvatar));
 
 const planeStarts = [
   { key: 'alder', x: -27, z: 505, heading: 0 },
@@ -129,7 +140,7 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 resize();
-applyQuality(readPreference('quality', qualities, 'medium'));
+applyQuality(readPreference('quality', qualities, mobile.isTouch.matches ? 'auto' : 'medium'));
 applyTime(timeOfDay);
 
 function down(...codes: string[]) {
@@ -296,7 +307,7 @@ function reset() {
 
 function applyQuality(requested: Quality) {
   const effective = graphics.setQuality(requested);
-  effects.setDetail(effective === 'low' ? 0 : effective === 'medium' ? 1 : 2);
+  effects.setDetail(effective === 'low' || effective === 'auto' ? 0 : effective === 'medium' ? 1 : 2);
   hud.updateSetting('quality', effective);
   savePreference('quality', effective);
   if (effective !== requested) hud.notify('Using Low graphics on this device.');
@@ -353,6 +364,7 @@ function runCommand(input?: string) {
     } else if (seat) seat.vehicle.reset(point, seat.vehicle.yaw);
     else person.teleport(point);
     effects.clear();
+    clearFlightInput();
     cameraSnap = true;
     hud.notify('Teleported');
     return;
@@ -360,13 +372,14 @@ function runCommand(input?: string) {
   hud.notify('Commands: /tp <x> <y> <z> and /invincible');
 }
 
-hud.on('start', () => { keys.clear(); cameraSnap = true; });
+hud.on('start', () => { document.querySelector<HTMLElement>('#avatar-picker')!.hidden = true; keys.clear(); cameraSnap = true; });
 hud.on('restart', reset);
 hud.on('camera', cycleCamera);
 hud.on('interact', interact);
 hud.on('service', service);
 hud.on('command', runCommand);
 hud.on('pause', clearFlightInput);
+hud.on('map', clearFlightInput);
 hud.on('quality', (value) => {
   const quality = qualities.find(item => item === value);
   if (quality) applyQuality(quality);
@@ -410,10 +423,10 @@ window.addEventListener('keydown', (event) => {
   if (event.target instanceof HTMLButtonElement && key === ' ') return;
   event.preventDefault();
   if (!event.repeat) commands[key]?.();
-  keys.add(key);
+  if (!hud.paused && !commands[key]) keys.add(key);
 });
 window.addEventListener('keyup', (event) => keys.delete(keyboardInput(event)));
-window.addEventListener('blur', () => keys.clear());
+window.addEventListener('blur', clearFlightInput);
 
 renderer.domElement.addEventListener('pointerdown', (event) => {
   if (!hud.started || hud.paused || event.button !== 0) return;
@@ -486,14 +499,19 @@ function fixedUpdate(dt: number) {
   training.step(dt);
   if (training.hits !== hitsBefore) hud.notify('Training target hit');
   const map = bindings[layout];
+  const touch = mobile.read(dt);
   if (down(map.rounds)) fireTraining('round');
   if (seat?.kind === 'plane') {
     const aircraft = seat.plane.aircraft;
-    flightInput.pitch = axis(['s'], [map.forward]);
-    flightInput.roll = axis([map.left], ['d']);
-    flightInput.yaw = axis([map.rudderLeft], ['r']);
+    const blend = 1 - Math.exp(-dt * 6);
+    const pitch = axis(['s'], [map.forward]), roll = axis([map.left], ['d']), yaw = axis([map.rudderLeft], ['r']);
+    flightInput.pitch = touch.y || MathUtils.lerp(flightInput.pitch, pitch, blend);
+    flightInput.roll = -touch.x || MathUtils.lerp(flightInput.roll, roll, blend);
+    flightInput.yaw = MathUtils.lerp(flightInput.yaw, yaw, blend);
     flightInput.throttle = axis(['ShiftLeft', 'ShiftRight'], ['ControlLeft', 'ControlRight']);
-    flightInput.brake = down(' ');
+    if (flightInput.throttle) mobile.releasePower();
+    flightInput.throttleTarget = flightInput.throttle ? undefined : touch.power;
+    flightInput.brake = touch.brake || down(' ');
     const wasAirborne = !aircraft.grounded;
     const landingSpeed = aircraft.airspeed;
     aircraft.step(dt, flightInput, surface);
@@ -519,16 +537,16 @@ function fixedUpdate(dt: number) {
     }
   } else if (seat) {
     seat.vehicle.step(dt, {
-      forward: axis([map.forward], ['s']), side: axis(['d'], [map.left]), brake: down(' '),
+      forward: -touch.y || axis([map.forward], ['s']), side: touch.x || axis(['d'], [map.left]), brake: touch.brake || down(' '),
     }, { sample: seat.kind === 'car' ? ground.sample : surface, blocks: (x, z, radius) => world.blocks(x, z, radius) });
     if (seat.vehicle.condition <= 0) hud.showCrash('The vehicle is no longer operable.');
   } else {
     lookYaw += axis(['arrowleft'], ['arrowright']) * dt * 1.8;
     lookTilt = MathUtils.clamp(lookTilt + axis(['arrowdown'], ['arrowup']) * dt * 0.8, -0.35, 0.7);
     person.step(dt, {
-      forward: axis([map.forward], ['s']), side: axis(['d'], [map.left]),
-      sprint: down('ShiftLeft', 'ShiftRight'),
-      vertical: axis([' '], ['ControlLeft', 'ControlRight']), heading: lookYaw,
+      forward: -touch.y || axis([map.forward], ['s']), side: touch.x || axis(['d'], [map.left]),
+      sprint: touch.sprint || down('ShiftLeft', 'ShiftRight'),
+      vertical: touch.vertical || axis([' '], ['ControlLeft', 'ControlRight']), heading: lookYaw,
     }, ground);
     if (person.health <= 0) hud.showCrash('Your character was critically injured.');
   }
@@ -543,6 +561,7 @@ function fixedUpdate(dt: number) {
 function updateHUD() {
   const current = subject();
   const plane = seat?.kind === 'plane' ? seat.plane.aircraft : undefined;
+  mobile.update(plane ? 'plane' : seat ? 'surface' : 'person', hud.paused, person.swimming, plane?.throttle ?? 0, !!plane && !plane.grounded, plane?.hasSpeedBrake);
   const vehicle = seat && seat.kind !== 'plane' ? seat.vehicle : undefined;
   if (seat?.kind === 'plane') hud.setConditionModel(seat.plane.visual.group, seat.plane.visual.parts);
   else hud.setConditionModel(seat?.kind === 'car' ? carVisual : seat?.kind === 'boat' ? boatVisual : avatar.group);
@@ -582,7 +601,7 @@ function updateVisuals(alpha: number, frameTime: number) {
   avatar.group.visible = !seat;
   avatar.group.position.lerpVectors(person.previousPosition, person.position, alpha);
   avatar.group.rotation.y = lerpAngle(person.previousYaw, person.yaw, alpha);
-  avatar.animate(person.speed, elapsed, person.swimming);
+  avatar.animate(person.speed, elapsed, person.swimming, person.verticalSpeed);
   for (const item of fleet) {
     const { aircraft, visual } = item;
     visual.group.position.lerpVectors(aircraft.previousPosition, aircraft.position, alpha);
@@ -598,7 +617,7 @@ function updateVisuals(alpha: number, frameTime: number) {
   carVisual.rotation.y = lerpAngle(car.previousYaw, car.yaw, alpha);
   boatVisual.position.lerpVectors(boat.previousPosition, boat.position, alpha);
   boatVisual.rotation.y = lerpAngle(boat.previousYaw, boat.yaw, alpha);
-  world.update(subject().position, elapsed);
+  world.update(subject().position, elapsed, seat?.kind === 'plane' ? seat.plane.aircraft.velocity : undefined, hud.started);
 
   const active = subject();
   bodyPosition.lerpVectors(active.previousPosition, active.position, alpha);
@@ -646,9 +665,10 @@ function updateVisuals(alpha: number, frameTime: number) {
   camera.position.lerp(cameraPosition, damping);
   easedTarget.lerp(cameraTarget, damping);
   camera.lookAt(easedTarget);
+  const baseFov = camera.aspect < .72 ? 79 : 65;
   const fov = seat?.kind === 'plane' && cameraIndex === 0
-    ? 65 + MathUtils.clamp(seat.plane.aircraft.airspeed / 95 + (Math.abs(seat.plane.aircraft.loadFactor) - 1) * .22, 0, 1) * 4
-    : 65;
+    ? baseFov + MathUtils.clamp(seat.plane.aircraft.airspeed / 95 + (Math.abs(seat.plane.aircraft.loadFactor) - 1) * .22, 0, 1) * 4
+    : baseFov;
   const nextFov = MathUtils.lerp(camera.fov, fov, damping);
   if (Math.abs(nextFov - camera.fov) > .005) {
     camera.fov = nextFov;
@@ -677,6 +697,7 @@ function updateEffects(delta: number) {
   } else effects.update(delta, undefined, camera.position);
 }
 
+let lastRender = -Infinity;
 function frame(nowMs: number) {
   const time = nowMs / 1000;
   const delta = Math.min(0.1, Math.max(time - previousTime, 0));
@@ -694,7 +715,10 @@ function frame(nowMs: number) {
     hudTime = time;
   }
   if (!hud.paused) updateEffects(delta);
-  graphics.render(delta);
+  if (!hud.paused || hud.started === false || time - lastRender > .22) {
+    graphics.render(delta);
+    lastRender = time;
+  }
   requestAnimationFrame(frame);
 }
 

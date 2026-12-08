@@ -8,121 +8,14 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { detailTerrain, Ocean, type TerrainLighting } from './scenery'
 import { touchdownMark, type TextureLibrary } from './textures'
+import { seaLevel, cellSize, hash, terrainHeight, renderedHeight, surfaceColor, launchRamp, launchRampHeight, terrainGeometry, treesFor, type Tree } from './terrain-data'
+import type { TerrainTileResult } from './terrain-worker'
+import { CharacterVisual, heightOf, type CastId } from './characters'
 import { AirfieldLights } from './airfield-lights'
 
 const sunOffset = new Vector3(-260, 205, -335)
-const seaLevel = -3
-const cellSize = 300
-const divisions = 20
-const spacing = cellSize / divisions
-const innerRadius = 4
-const outerRadius = 8
-const launchRamp = { outerX: -770.25, innerX: -718, z: 110, halfWidth: 4.5 }
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
-const mix = (a: number, b: number, weight: number) => a + (b - a) * weight
-
-function smooth(a: number, b: number, value: number) {
-  const x = clamp((value - a) / (b - a), 0, 1)
-  return x * x * (3 - 2 * x)
-}
-
-function hash(x: number, z: number) {
-  let n = Math.imul(x, 374761393) + Math.imul(z, 668265263)
-  n = Math.imul(n ^ (n >>> 13), 1274126177)
-  return ((n ^ (n >>> 16)) >>> 0) / 4294967296
-}
-
-function noise(x: number, z: number) {
-  const ix = Math.floor(x), iz = Math.floor(z)
-  const tx = smooth(0, 1, x - ix), tz = smooth(0, 1, z - iz)
-  return mix(mix(hash(ix, iz), hash(ix + 1, iz), tx), mix(hash(ix, iz + 1), hash(ix + 1, iz + 1), tx), tz)
-}
-
-function mound(x: number, z: number, cx: number, cz: number, sx: number, sz: number) {
-  return Math.exp(-(((x - cx) / sx) ** 2 + ((z - cz) / sz) ** 2))
-}
-
-function shore(z: number) {
-  return -780 + 80 * Math.sin(z / 620) + 60 * Math.cos(z / 370 + .65)
-}
-
-function lakeDistance(x: number, z: number) {
-  return Math.hypot((x + 445) / 235, (z + 1140) / 350)
-}
-
-function riverDistance(x: number, z: number) {
-  return Math.abs(x - (700 + Math.sin(z / 440) * 114 + Math.cos(z / 1750) * 155))
-}
-
-function inRunwayRegion(x: number, z: number) {
-  return x >= -122 && x <= 62 && z >= -1040 && z <= 746
-}
-
-function terrainHeight(x: number, z: number) {
-  const coastDistance = x - shore(z)
-  const lowlands = 6 + 34 * noise(x / 750 + 3, z / 635) + 18 * noise(x / 170, z / 190 + 5)
-  const easternRange = mound(x, z, 3300, -2250, 1750, 2300) * 580
-  const northernRange = mound(x, z, 1050, -3900, 950, 1350) * 330
-  const inlandRidges = 310 * smooth(550, 2100, x) * noise(x / 1510 + 5, z / 1100 + 1) ** 2
-  const ridges = (easternRange + northernRange) * (.36 + .64 * noise(x / 290, z / 340) + .28 * noise(x / 105, z / 145))
-  const broadHills = 145 * mound(x, z, -50, 1650, 880, 710)
-  let height = mix(-22, lowlands + ridges + inlandRidges + broadHills, smooth(-170, 170, coastDistance))
-  const riverDepth = -12 + 15 * smooth(13, 69, riverDistance(x, z))
-  height = mix(Math.min(height, riverDepth), height, smooth(28, 155, riverDistance(x, z)))
-  const lake = lakeDistance(x, z)
-  height = mix(-12, height, smooth(.65, 1.15, lake))
-
-  // Blend authored locations into the terrain before quantizing the visible mesh.
-  const airfieldDistance = Math.max(-156 - x, x - 76, -1080 - z, z - 765, 0)
-  height = mix(0, height, smooth(0, 175, airfieldDistance))
-  const townDistance = Math.max(Math.abs(x + 276) - 117, Math.abs(z - 145) - 104, 0)
-  height = mix(2, height, smooth(0, 110, townDistance))
-  const baseDistance = Math.max(Math.abs(x - 1800) - 125, Math.abs(z - 680) - 490, 0)
-  height = mix(30, height, smooth(0, 190, baseDistance))
-  const labDistance = Math.max(Math.abs(x - 1120) - 85, Math.abs(z + 1730) - 85, 0)
-  return mix(43, height, smooth(0, 145, labDistance))
-}
-
-function renderedHeight(x: number, z: number) {
-  const x0 = Math.floor(x / spacing) * spacing, z0 = Math.floor(z / spacing) * spacing
-  const tx = (x - x0) / spacing, tz = (z - z0) / spacing
-  const near = terrainHeight(x0, z0), far = terrainHeight(x0 + spacing, z0 + spacing)
-  if (tx + tz <= 1) {
-    return near + tx * (terrainHeight(x0 + spacing, z0) - near) + tz * (terrainHeight(x0, z0 + spacing) - near)
-  }
-  return far + (1 - tx) * (terrainHeight(x0, z0 + spacing) - far) + (1 - tz) * (terrainHeight(x0 + spacing, z0) - far)
-}
-
-function launchRampHeight(x: number) {
-  const { outerX, innerX, z } = launchRamp
-  const deckHeight = seaLevel + .55
-  return mix(deckHeight, renderedHeight(innerX, z), (x - outerX) / (innerX - outerX))
-}
-
-const earth = new Color('#6d8053')
-const grass = new Color('#6f8d47')
-const inland = new Color('#426b48')
-const scrub = new Color('#5c8160')
-const rock = new Color('#788085')
-const snow = new Color('#dce5e4')
-const sand = new Color('#c7ad7b')
-const thermal = new Color('#79884d')
-
-function surfaceColor(x: number, z: number, height: number, color: Color) {
-  const variation = noise(x / 155 + 13, z / 175 + 2)
-  color.copy(earth).lerp(grass, variation)
-  color.lerp(inland, .68 * smooth(.40, .80, noise(x / 530 + 9, z / 600)))
-  color.lerp(scrub, .55 * smooth(240, 475, height))
-  color.lerp(thermal, .50 * smooth(650, 2000, z) * (1 - smooth(-480, 200, x)))
-  color.lerp(rock, .77 * smooth(380, 660, height + 65 * variation))
-  color.lerp(snow, smooth(540, 705, height + 70 * variation))
-  color.lerp(sand, 1 - smooth(2, 15, height + 1.5 * variation))
-  if (inRunwayRegion(x, z)) {
-    const stripes = Math.sin(x * .13) * .5 + .5
-    color.lerp(grass, .42).multiplyScalar(.96 + stripes * .075)
-  }
-  color.multiplyScalar(.94 + .12 * noise(13 + x / 35, 38 + z / 35))
-}
+const innerRadius = 3
+const outerRadius = 6
 
 type Collider = { x: number; z: number; halfX: number; halfZ: number; minY: number; maxY: number; ground: boolean }
 
@@ -148,7 +41,6 @@ export function crossesBox(from: Vector3, to: Vector3, radius: number,
   }
   return true
 }
-type Tree = { x: number; y: number; z: number; size: number; type: 'pine' | 'broadleaf' | 'jungle' | 'snow' }
 // Scale a segment into the unit sphere so fast movement also detects a crossing.
 function crossesEllipsoid(from: Vector3, to: Vector3, radius: number,
   x: number, y: number, z: number, width: number, height: number, depth: number) {
@@ -161,7 +53,7 @@ function crossesEllipsoid(from: Vector3, to: Vector3, radius: number,
 }
 
 type TerrainChunk = { surface: Mesh; near: boolean; vegetation?: Group; trees: Tree[] }
-type Tile = { key: string; x: number; z: number; near: boolean; distance: number }
+type Tile = { key: string; x: number; z: number; near: boolean; distance: number; priority: number }
 
 const treeTrunk = new CylinderGeometry(.17, .24, 1, 6)
 const treePine = new ConeGeometry(1, 1, 7)
@@ -175,91 +67,8 @@ const treePalette = {
   snow: new Color('#aebfba'),
 }
 
-function makeTerrain(tileX: number, tileZ: number, material: MeshStandardMaterial, near: boolean) {
-  const count = near ? divisions : 5
-  const span = cellSize / count
-  const originX = tileX * cellSize, originZ = tileZ * cellSize
-  const vertices: number[] = [], colors: number[] = [], indices: number[] = []
-  const vertexIndices = new Map<string, number>()
-  const color = new Color()
-  function vertex(x: number, z: number) {
-    const key = `${x}/${z}`
-    const existing = vertexIndices.get(key)
-    if (existing !== undefined) return existing
-    const h = terrainHeight(originX + x, originZ + z)
-    const index = vertices.length / 3
-    vertices.push(x, h, z)
-    surfaceColor(originX + x, originZ + z, h, color)
-    colors.push(color.r, color.g, color.b)
-    vertexIndices.set(key, index)
-    return index
-  }
-
-  for (let iz = 0; iz < count; iz++) {
-    for (let ix = 0; ix < count; ix++) {
-      const x = ix * span, z = iz * span
-      const corners = [[x, z], [x, z + span], [x + span, z + span], [x + span, z]]
-      if (near || (ix > 0 && ix < count - 1 && iz > 0 && iz < count - 1)) {
-        const [a, b, c, d] = corners.map(([vx, vz]) => vertex(vx, vz))
-        indices.push(a, b, d, c, d, b)
-      } else {
-        const center = vertex(x + span / 2, z + span / 2)
-        const ring: number[] = []
-        corners.forEach(([ax, az], edge) => {
-          const [bx, bz] = corners[(edge + 1) % 4]
-          const boundary = (ax === bx && (ax === 0 || ax === cellSize)) || (az === bz && (az === 0 || az === cellSize))
-          const segments = boundary ? span / spacing : 1
-          for (let k = 0; k < segments; k++) ring.push(vertex(mix(ax, bx, k / segments), mix(az, bz, k / segments)))
-        })
-        ring.forEach((value, i) => indices.push(center, value, ring[(i + 1) % ring.length]))
-      }
-    }
-  }
-
-  if (!near) {
-    // All four edges share the fine height lattice. Skirts close the transition
-    // where the outermost streamed tiles overlap the distant terrain.
-    const corners = [[0, 0], [0, cellSize], [cellSize, cellSize], [cellSize, 0]]
-    corners.forEach(([ax, az], edge) => {
-      const [bx, bz] = corners[(edge + 1) % 4]
-      let previousTop = -1, previousBottom = -1
-      for (let i = 0; i <= divisions; i++) {
-        const top = vertex(mix(ax, bx, i / divisions), mix(az, bz, i / divisions))
-        const j = top * 3
-        const bottom = vertices.length / 3
-        vertices.push(vertices[j], vertices[j + 1] - 100, vertices[j + 2])
-        colors.push(colors[j] * .68, colors[j + 1] * .68, colors[j + 2] * .68)
-        if (i > 0) indices.push(previousTop, previousBottom, top, top, previousBottom, bottom)
-        previousTop = top
-        previousBottom = bottom
-      }
-    })
-  }
-  const geo = new BufferGeometry()
-  geo.setAttribute('position', new BufferAttribute(new Float32Array(vertices), 3))
-  geo.setAttribute('color', new BufferAttribute(new Float32Array(colors), 3))
-  geo.setIndex(indices)
-  geo.computeVertexNormals()
-  const normals = geo.getAttribute('normal')
-  const normal = new Vector3()
-  for (const index of vertexIndices.values()) {
-    const x = vertices[index * 3], z = vertices[index * 3 + 2]
-    if (x !== 0 && z !== 0 && x !== cellSize && z !== cellSize) continue
-    const east = terrainHeight(originX + x + spacing, originZ + z)
-    const west = terrainHeight(originX + x - spacing, originZ + z)
-    const south = terrainHeight(originX + x, originZ + z + spacing)
-    const north = terrainHeight(originX + x, originZ + z - spacing)
-    normal.set(west - east, spacing * 2, north - south).normalize()
-    normals.setXYZ(index, normal.x, normal.y, normal.z)
-  }
-  const mesh = new Mesh(geo, material)
-  mesh.position.set(originX, 0, originZ)
-  mesh.receiveShadow = true
-  return mesh
-}
-
 function makeDistantTerrain(material: MeshStandardMaterial, x: number, z: number) {
-  const size = 17_000, resolution = 80
+  const size = 17_000, resolution = 56
   const geometry = new PlaneGeometry(size, size, resolution, resolution)
   geometry.rotateX(-Math.PI / 2)
   const positions = geometry.getAttribute('position')
@@ -501,6 +310,14 @@ export class World {
   private readonly windowLight = { value: 0 }
   private distantTerrain?: Mesh
   private pendingChunks: Tile[] = []
+  private desired = new Map<string, Tile>()
+  private inFlight?: Tile
+  private readyTile?: TerrainTileResult
+  private tileWorker?: Worker
+  private readonly coarseMaterial = new MeshStandardMaterial({ vertexColors: true, roughness: 1 })
+  private readonly groundCrew: { avatar: CharacterVisual; id: CastId }[] = []
+  readonly mapFeatures: { kind: 'road' | 'runway' | 'apron' | 'building' | 'pier'; points?: readonly [number, number][]; x?: number; z?: number; width: number; depth?: number }[] = []
+
   private readonly fog: FogExp2
   private detail = 1
   lightLevel = .32
@@ -523,6 +340,19 @@ export class World {
     this.buildSpecialSites()
     this.lamps.finishStreets()
     this.batchLandmarks()
+    try {
+      this.tileWorker = new Worker(new URL('./terrain-worker.ts', import.meta.url), { type: 'module' })
+      this.tileWorker.onmessage = ({ data }: MessageEvent<TerrainTileResult>) => {
+        this.inFlight = undefined
+        this.readyTile = data
+      }
+      this.tileWorker.onerror = () => {
+        if (this.inFlight) this.pendingChunks.push(this.inFlight)
+        this.inFlight = undefined
+        this.tileWorker?.terminate()
+        this.tileWorker = undefined
+      }
+    } catch { /* The same geometry generator is used by the synchronous fallback. */ }
     this.update(this.locations.spawn, 0)
   }
 
@@ -653,7 +483,7 @@ export class World {
     return false
   }
 
-  update(position: Vector3, elapsed: number) {
+  update(position: Vector3, elapsed: number, velocity?: Vector3, active = false) {
     if (this.sunlight.castShadow) {
       this.sunlight.target.position.copy(position)
       this.sunlight.position.copy(position).add(sunOffset)
@@ -662,6 +492,16 @@ export class World {
     this.windsock.rotation.z = -.16 + Math.sin(elapsed * 3.2) * .07
     windTime.value = elapsed
     this.lamps.update(position, elapsed)
+    for (const { avatar, id } of this.groundCrew) {
+      const distance = Math.hypot(position.x - avatar.group.position.x, position.z - avatar.group.position.z)
+      const visible = active && distance < 200 && position.y < 115
+      if (visible && !avatar.group.visible) void avatar.select(id).catch(() => {})
+      avatar.group.visible = visible
+      if (visible) {
+        avatar.setDetail(distance < 65)
+        avatar.animate(0, elapsed)
+      }
+    }
     this.ocean.update(position, elapsed)
     this.clouds.material.uniforms.cloudTime.value = elapsed
     this.clouds.position.x = elapsed * this.windDirection.x * 2.2 + Math.round(position.x / 9000) * 9000
@@ -672,52 +512,78 @@ export class World {
     if (!this.distantTerrain || this.distantTerrain.position.x !== distantX || this.distantTerrain.position.z !== distantZ) {
       this.distantTerrain?.removeFromParent()
       this.distantTerrain?.geometry.dispose()
-      this.distantTerrain = makeDistantTerrain(this.terrainMaterial, distantX, distantZ)
+      this.distantTerrain = makeDistantTerrain(this.coarseMaterial, distantX, distantZ)
       this.ground.add(this.distantTerrain)
     }
     const tx = Math.floor(position.x / cellSize), tz = Math.floor(position.z / cellSize)
     if (tx !== this.lastX || tz !== this.lastZ) {
       this.lastX = tx
       this.lastZ = tz
-      const radius = this.detail === 0 ? 6 : outerRadius
-      const wanted = new Set<string>()
+      const speed = Math.hypot(velocity?.x ?? 0, velocity?.z ?? 0)
+      const leadX = Math.max(-3, Math.min(3, (velocity?.x ?? 0) * 5 / cellSize))
+      const leadZ = Math.max(-3, Math.min(3, (velocity?.z ?? 0) * 5 / cellSize))
+      const radius = this.detail === 0 ? 4 : outerRadius
+      this.desired.clear()
       this.pendingChunks = []
       for (let dz = -radius; dz <= radius; dz++) {
         for (let dx = -radius; dx <= radius; dx++) {
           const x = tx + dx, z = tz + dz
           const key = `${x}/${z}`
           const distance = Math.max(Math.abs(dx), Math.abs(dz))
-          const near = distance <= (this.detail === 0 ? 2 : innerRadius)
-          wanted.add(key)
-          if (this.chunks.get(key)?.near !== near) this.pendingChunks.push({ key, x, z, near, distance })
+          const near = distance <= (this.detail === 0 ? 1 : innerRadius)
+          const priority = distance <= 1 ? distance : Math.hypot(dx - leadX, dz - leadZ) + distance * .25
+          const tile = { key, x, z, near, distance, priority }
+          this.desired.set(key, tile)
+          if (distance <= 1 && !this.chunks.has(key)) this.addChunk(tile, terrainGeometry(x, z, distance === 0), [], true)
+          if (this.chunks.get(key)?.near !== near && this.inFlight?.key !== key) this.pendingChunks.push(tile)
         }
       }
       for (const [key, chunk] of this.chunks) {
-        if (!wanted.has(key)) {
+        if (!this.desired.has(key)) {
           this.removeChunk(chunk)
           this.chunks.delete(key)
         }
       }
-      this.pendingChunks.sort((a, b) => b.distance - a.distance)
+      if (speed > 35) {
+        for (const tile of this.pendingChunks) {
+          if (tile.distance > 1 && tile.priority < 2.7 && this.detail > 0) tile.priority -= .75
+        }
+      }
+      this.pendingChunks.sort((a, b) => b.priority - a.priority)
     }
 
-    // Keep nearby collision geometry present and spread the distant work over frames.
-    const deadline = performance.now() + 5
-    while (this.pendingChunks.length > 0) {
-      const tile = this.pendingChunks[this.pendingChunks.length - 1]
-      if (tile.distance > 1 && performance.now() >= deadline) break
-      this.pendingChunks.pop()
-      this.addChunk(tile)
+    const ready = this.readyTile
+    if (ready) {
+      this.readyTile = undefined
+      const desired = this.desired.get(ready.tile.key)
+      if (desired?.near === ready.tile.near) {
+        const geometry = new BufferGeometry()
+        geometry.setAttribute('position', new BufferAttribute(ready.positions, 3))
+        geometry.setAttribute('color', new BufferAttribute(ready.colors, 3))
+        geometry.setAttribute('normal', new BufferAttribute(ready.normals, 3))
+        geometry.setIndex(new BufferAttribute(ready.indices, 1))
+        this.addChunk(desired, geometry, ready.trees)
+      } else if (desired && this.chunks.get(desired.key)?.near !== desired.near) this.pendingChunks.push(desired)
+    }
+    if (!this.inFlight) {
+      const tile = this.pendingChunks.pop()
+      if (tile && this.chunks.get(tile.key)?.near !== tile.near) {
+        if (this.tileWorker) {
+          this.inFlight = tile
+          this.tileWorker.postMessage({ kind: 'terrain', tile })
+        } else this.addChunk(tile, terrainGeometry(tile.x, tile.z, tile.near), tile.near ? this.treesAt(tile.x, tile.z) : [])
+      }
     }
   }
 
-  private addChunk({ key, x, z, near }: Tile) {
-    const current = this.chunks.get(key)
-    if (current) this.removeChunk(current)
-    const surface = makeTerrain(x, z, this.terrainMaterial, near)
-    const trees = near ? this.treesAt(x, z) : []
+  private addChunk(tile: Tile, geometry: BufferGeometry, trees: Tree[], coarse = false) {
+    const current = this.chunks.get(tile.key)
+    const surface = new Mesh(geometry, coarse || this.detail === 0 || !tile.near ? this.coarseMaterial : this.terrainMaterial)
+    surface.position.set(tile.x * cellSize, 0, tile.z * cellSize)
+    surface.receiveShadow = !coarse && tile.near
     const vegetation = trees.length ? addTreeMeshes(trees) : undefined
-    this.chunks.set(key, { surface, near, trees, vegetation })
+    if (current) this.removeChunk(current)
+    this.chunks.set(tile.key, { surface, near: !coarse && tile.near, trees, vegetation })
     this.ground.add(surface)
     if (vegetation) this.ground.add(vegetation)
   }
@@ -735,7 +601,7 @@ export class World {
     const key = `${tx}/${tz}`
     const cached = this.treeData.get(key)
     if (cached) return cached
-    const trees = this.treesFor(tx, tz)
+    const trees = treesFor(tx, tz)
     if (this.treeData.size >= 420) {
       const oldest = this.treeData.keys().next().value
       if (oldest !== undefined) this.treeData.delete(oldest)
@@ -779,29 +645,6 @@ export class World {
     }
   }
 
-  private treesFor(tx: number, tz: number) {
-    const trees: Tree[] = []
-    for (let iz = 0; iz < 8; iz++) {
-      for (let ix = 0; ix < 8; ix++) {
-        const sx = tx * 8 + ix, sz = tz * 8 + iz
-        const x = (sx + .12 + .76 * hash(sx, 17 + sz)) * cellSize / 8
-        const z = (sz + .12 + .76 * hash(sx + 52, sz)) * cellSize / 8
-        const y = renderedHeight(x, z)
-        if (y < 3 || y > 695 || inRunwayRegion(x, z) || Math.hypot(x + 276, z - 146) < 184) continue
-        if (Math.abs(x - 1800) < 220 && Math.abs(z - 680) < 555) continue
-        if (Math.hypot(x - 1120, z + 1730) < 125 || Math.abs(z - 115) < 10 && x > -755 && x < -90) continue
-        if (Math.abs(z - 430) < 8 && x > -245 && x < -118) continue
-        const woodland = noise(x / 460 + 21, z / 420 + 4)
-        const threshold = x > 1130 || z > 1250 ? .31 : .46
-        if (woodland * .68 + hash(sx + 36, sz - 43) * .32 < threshold) continue
-        const type = y > 490 ? 'snow' : z > 1470 && x < 640 ? 'jungle' : woodland > .65 ? 'broadleaf' : 'pine'
-        const size = (type === 'jungle' ? 16 : type === 'broadleaf' ? 10 : 9) + hash(sx + 18, sz - 64) * 11
-        trees.push({ x, y, z, size, type })
-      }
-    }
-    return trees
-  }
-
   private box(x: number, y: number, z: number, width: number, height: number, depth: number, material: MeshStandardMaterial | MeshBasicMaterial, solid: boolean | 'air' = false) {
     const mesh = new Mesh(new BoxGeometry(width, height, depth), material)
     mesh.position.set(x, y, z)
@@ -815,6 +658,7 @@ export class World {
   }
 
   private flat(x: number, y: number, z: number, width: number, depth: number, material: MeshStandardMaterial | MeshBasicMaterial) {
+    if (material === apronMaterial || material === asphalt) this.mapFeatures.push({ kind: material === asphalt ? 'road' : 'apron', x, z, width, depth })
     const geometry = new PlaneGeometry(width, depth)
     if (material === asphalt || material === apronMaterial) {
       const uv = geometry.getAttribute('uv')
@@ -830,6 +674,7 @@ export class World {
   }
 
   private ribbon(points: readonly [number, number][], width: number) {
+    this.mapFeatures.push({ kind: 'road', points, width })
     const values: number[] = [], faces: number[] = []
     for (let i = 0; i < points.length; i++) {
       const [x, z] = points[i]
@@ -879,6 +724,7 @@ export class World {
   private runway(x: number, y: number, z: number, length: number, width: number, labels = true) {
     this.lamps.addRunway(x, y, z, length, width)
     this.flat(x, y + .028, z, width, length, asphalt)
+    this.mapFeatures[this.mapFeatures.length - 1].kind = 'runway'
     for (const side of [-1, 1]) {
       this.flat(x + side * (width / 2 - 1.2), y + .047, z, .24, length - 10, marking)
       for (let i = 0; i < 6; i++) {
@@ -913,6 +759,7 @@ export class World {
   }
 
   private building(x: number, y: number, z: number, width: number, depth: number, height: number, wall: MeshStandardMaterial, windows = true) {
+    this.mapFeatures.push({ kind: 'building', x, z, width, depth })
     this.box(x, y + height / 2, z, width, height, depth, wall, true)
     this.box(x, y + height + .25, z, width + .5, .5, depth + .5, roofMetal, 'air')
     if (windows) {
@@ -959,19 +806,14 @@ export class World {
   }
 
   private buildGroundCrew(x: number, y: number, z: number) {
-    const vest = new MeshStandardMaterial({ color: '#dca23f', roughness: .91 })
-    const skin = new MeshStandardMaterial({ color: '#a66f53', roughness: 1 })
-    this.box(x, y + 1.13, z, .40, .57, .24, vest)
-    this.box(x, y + .92, z, .401, .08, .242, marking)
-    this.box(x - .11, y + .48, z, .16, .86, .17, trim)
-    this.box(x + .11, y + .48, z, .16, .86, .17, trim)
-    this.box(x + .27, y + 1.08, z, .13, .55, .13, trim).rotation.z = .13
-    this.box(x - .36, y + 1.55, z, .12, .63, .14, trim).rotation.z = .58
-    const head = new Mesh(new SphereGeometry(.135, 9, 6), skin)
-    head.position.set(x, y + 1.62, z)
-    this.landmarks.add(head)
-    this.box(x - .51, y + 1.92, z, .09, .27, .07, vest).rotation.z = .58
-    this.colliders.push({ x, z, halfX: .25, halfZ: .16, minY: y, maxY: y + 1.8, ground: true })
+    const id = this.groundCrew.length === 0 ? 'F2' : 'M4'
+    const avatar = new CharacterVisual(true)
+    avatar.group.position.set(x, y, z)
+    avatar.group.rotation.y = Math.PI * .72
+    avatar.group.visible = false
+    this.ground.add(avatar.group)
+    this.groundCrew.push({ avatar, id })
+    this.colliders.push({ x, z, halfX: .25, halfZ: .16, minY: y, maxY: y + heightOf(id), ground: true })
   }
 
   private buildTown() {
@@ -1033,6 +875,8 @@ export class World {
       this.box(x, launchRampHeight(x) - 1.12, z - halfWidth + .25, .48, 2.2, .48, oakWood, 'air')
       this.box(x, launchRampHeight(x) - 1.12, z + halfWidth - .25, .48, 2.2, .48, oakWood, 'air')
     }
+    this.mapFeatures.push({ kind: 'pier', x: marina.x, z: marina.z + 8, width: 44, depth: 5 },
+      { kind: 'pier', x: marina.x - 20, z: marina.z + 14, width: 5, depth: 15 })
     this.box(marina.x, seaLevel + .72, marina.z + 8, 44, .44, 5, oakWood, 'air')
     this.box(marina.x - 20, seaLevel + .70, marina.z + 14, 5, .42, 15, oakWood, 'air')
     for (let i = -3; i <= 3; i++) this.box(marina.x + 6 * i, seaLevel + .32, marina.z + 8, .34, 3.5, .34, oakWood, 'air')

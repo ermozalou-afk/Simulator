@@ -261,3 +261,53 @@ kbd {
 
 .setting { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .5rem 0; font-size: .9rem; }
 .setting select { font: inherit; color: inherit; background: #27392e; border: 1px solid #718478; border-radius: 4px; padding: .35rem .45rem; }
+
+.coordinates { margin-top: 3px; white-space: nowrap; font-size: .68rem; }
+.map-panel { max-width: 760px; }
+#map-canvas { height: min(52dvh, 500px); min-height: 150px; touch-action: none; cursor: grab; }
+#map-canvas:active { cursor: grabbing; }
+.map-tools, .map-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+.map-tools button { min-height: 40px; min-width: 41px; padding: 5px 10px; background: #294239; border: 1px solid var(--line); border-radius: 5px; }
+.map-tools [data-map-status] { color: var(--muted); font-size: .75rem; }
+.map-legend { list-style: none; padding: 0; margin: 9px 0 0; font-size: .72rem; color: var(--muted); }
+.map-legend li { display: inline-flex; gap: 4px; align-items: center; }
+.map-legend li::before { content: ''; width: 10px; height: 10px; border-radius: 2px; background: var(--swatch); }
+
+#touch-controls { display: none; }
+@media (any-pointer: coarse) {
+  #touch-controls:not([hidden]) { display: block; position: absolute; inset: 0; pointer-events: none; }
+  #touch-controls button, .touch-power, .touch-power input { pointer-events: auto; touch-action: none; }
+  #touch-controls button { border: 1px solid #929975; border-radius: 8px; background: #14251feb; min-height: 44px; padding: 6px 10px; }
+  .touch-stick { position: absolute; bottom: max(14px, env(safe-area-inset-bottom)); left: max(14px, env(safe-area-inset-left)); width: 84px; height: 84px; border-radius: 50% !important; }
+  .touch-stick span { display: block; margin: auto; width: 36px; height: 36px; border: 1px solid #d5e59a; background: #829e6966; border-radius: 50%; transform: translate(var(--stick-x, 0), var(--stick-y, 0)); }
+  #touch-controls[data-mode=plane] .touch-stick { left: auto; right: max(14px, env(safe-area-inset-right)); }
+  .touch-power { position: absolute; bottom: max(12px, env(safe-area-inset-bottom)); left: max(12px, env(safe-area-inset-left)); padding: 7px; border-radius: 8px; background: var(--glass); text-align: center; }
+  .touch-power label, .touch-power output { display: block; font: 500 .68rem var(--mono); }
+  .touch-power input { display: block; width: 40px; height: 103px; accent-color: #dbec95; writing-mode: vertical-lr; direction: rtl; margin: 4px auto 0; }
+  .touch-buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; max-width: 190px; position: absolute; right: var(--edge); bottom: max(14px, env(safe-area-inset-bottom)); }
+  #touch-controls[data-mode=plane] .touch-buttons { bottom: max(104px, calc(90px + env(safe-area-inset-bottom))); }
+  #touch-controls:not([data-mode=plane]) .touch-power, #touch-controls:not([data-mode=plane]) .plane-touch,
+  #touch-controls[data-mode=person] .vehicle-touch, #touch-controls:not([data-mode=person]) .dry-touch,
+  #touch-controls:not([data-mode=person][data-swimming=true]) .swim-touch, #touch-controls[data-swimming=true] .dry-touch { display: none; }
+  .flight-indicators { min-width: 0; bottom: 157px; padding: 6px; }
+  .speed-stat strong { font-size: 2rem; }
+  .speed-stat > div { margin: 3px 0; }
+  .small-stats { gap: 5px; padding-top: 3px; }
+  .small-stats dt, .small-stats dd { font-size: .61rem; }
+  .right-instruments { bottom: auto; top: calc(var(--edge) + 71px); width: 111px; }
+  .right-instruments kbd, .center-actions kbd, #context-hint { display: none; }
+  .center-actions { bottom: 180px; }
+  .tool-nav button, #camera-button, .context-button { min-height: 40px; }
+  .hud-header { gap: 3px; }
+  .hud-brand { padding: 6px; }
+  .hud-brand .airfield-mark { display: none; }
+  .coordinates { font-size: .62rem; }
+  .tool-nav button { font-size: .7rem; }
+}
+
+.avatar-panel { z-index: 3; max-width: 720px; }
+.avatar-options { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 7px; margin: 0 0 13px; }
+.avatar-options button { background: #1a2c25; border: 1px solid #5c6e5f; border-radius: 6px; overflow: hidden; padding: 2px 2px 5px; font: 600 .8rem var(--mono); }
+.avatar-options button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); background: #31452b; box-shadow: inset 0 0 0 1px var(--accent); }
+.avatar-options img { width: 100%; height: auto; margin-bottom: 4px; display: block; border-radius: 4px; }
+.title-content [data-avatar-open] { margin: 0 0 7px; }
