@@ -301,7 +301,7 @@ export class World {
       `)
     }
     detailTerrain(this.terrainMaterial, textures, this.terrainLighting)
-    const groundDetail = { value: textures.get('grass').color }
+    const groundDetail: Parameters<typeof shadeGroundCover>[1] = { value: textures.get('grass').color }
     shadeGroundCover(this.coarseMaterial, groundDetail)
     new TextureLoader().load(import.meta.env.BASE_URL + 'landscape/grass-ground.jpg', texture => {
       texture.colorSpace = SRGBColorSpace
